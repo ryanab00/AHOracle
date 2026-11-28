@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from ahoracle.addon_data import client_dir_of, realms_from_results, update_installed_addons  # noqa: E402
 from ahoracle.config import find_addon_files, load as load_config, save as save_config  # noqa: E402
 from ahoracle.sources import source_for  # noqa: E402
 from ahoracle.uploader import UploadError, format_result, process_files  # noqa: E402
@@ -42,7 +43,12 @@ def resolve_files(cfg: dict, explicit: list[Path] | None = None) -> list[Path]:
     return find_addon_files()
 
 
+# Realms seen per WoW client folder, so its addon data covers all of them.
+_realms_by_client: dict[Path, set[tuple[str, str]]] = {}
+
+
 def run_once(files: list[Path], cfg: dict) -> None:
+    touched: set[Path] = set()
     for f in files:
         src = source_for(f)
         _log(f"Reading {src.label if src else '?'}: {f}")
@@ -58,6 +64,13 @@ def run_once(files: list[Path], cfg: dict) -> None:
             _log("  (nothing to import)")
         for r in results:
             _log(f"  [{mode}] {format_result(r)}")
+        client = client_dir_of(f)
+        _realms_by_client.setdefault(client, set()).update(realms_from_results(results))
+        touched.add(client)
+
+    # Refresh the in-game price data for clients whose files changed.
+    update_installed_addons({c: _realms_by_client.get(c, set()) for c in touched}, cfg,
+                            log=lambda m: _log(m.strip()))
 
 
 def watch(files: list[Path], cfg: dict) -> None:

@@ -1,9 +1,11 @@
 ## Interface: 11507
 ## Title: AHOracle
-## Notes: Auction House Oracle - crowdsourced AH data collection
-## Author: You
+## Notes: Open-source auction house data: crowdsourced scans, tooltip prices, scan suggestions
+## Author: AHOracle contributors
 ## Version: 1.4.0
 ## SavedVariables: AHOracleDB
 ## X-Category: Auction
 
+AHOracle_Data.lua
 AHOracle.lua
+Prices.lua

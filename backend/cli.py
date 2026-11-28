@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from sqlalchemy import func, select  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
+from ahoracle.addon_data import client_dir_of, realms_from_results, update_installed_addons  # noqa: E402
 from ahoracle.auth import create_contributor  # noqa: E402
 from ahoracle.config import find_addon_files, load as load_config  # noqa: E402
 from ahoracle.sources import SOURCES, source_for  # noqa: E402
@@ -61,6 +62,7 @@ def cmd_ingest(args) -> int:
     if args.local:
         cfg["api_url"] = cfg["api_key"] = None
 
+    realms_by_client: dict = {}
     for f in files:
         src = source_for(f)
         try:
@@ -74,6 +76,8 @@ def cmd_ingest(args) -> int:
             print("  " + format_result(r))
         if not results:
             print("  (nothing to import)")
+        realms_by_client.setdefault(client_dir_of(f), set()).update(realms_from_results(results))
+    update_installed_addons(realms_by_client, cfg)
     return 0
 
 

@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 from datetime import datetime
 
+from ahoracle.addon_data import client_dir_of, realms_from_results, update_installed_addons
 from ahoracle.config import find_addon_files, load as load_config, save as save_config
 from ahoracle.db import default_db_url
 from ahoracle.sources import source_for
@@ -43,6 +44,7 @@ class WatcherApp:
         self.cfg = load_config()
         self.cfg["region"] = self.cfg.get("region") or "US"
         self.files = self._resolve_files()
+        self.realms_by_client: dict = {}
         self._build_ui()
 
         self.root.after(100, self._poll_queue)
@@ -196,6 +198,7 @@ class WatcherApp:
 
     def _ingest_once(self, files: list[Path]):
         self.queue.put(("status", ("Importing...", WARN_YEL)))
+        touched = set()
         try:
             for f in files:
                 src = source_for(f)
@@ -210,6 +213,11 @@ class WatcherApp:
                 for r in results:
                     kind = "log_ok" if r.get("status") == "accepted" else "log"
                     self.queue.put((kind, f"  [{mode}] {format_result(r)}"))
+                client = client_dir_of(f)
+                self.realms_by_client.setdefault(client, set()).update(realms_from_results(results))
+                touched.add(client)
+            update_installed_addons({c: self.realms_by_client.get(c, set()) for c in touched},
+                                    self.cfg, log=lambda m: self.queue.put(("log_ok", m.strip())))
             self.queue.put(("status", ("Watching", OK_GREEN)))
             self.queue.put(("log_ok", "Import complete."))
         finally:

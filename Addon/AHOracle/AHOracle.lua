@@ -84,7 +84,8 @@ end
 local function Print(msg)
     DEFAULT_CHAT_FRAME:AddMessage("|cff00ccff[AHOracle]|r " .. tostring(msg))
 end
-A.Print = Print
+-- Method form: callers use self:Print(msg), which passes `self` first.
+function A:Print(msg) Print(msg) end
 
 local function Defaults()
     return {
@@ -96,6 +97,7 @@ local function Defaults()
             autoOpen            = true,
             hideMinimapButton   = false,
             staleHours          = 24,
+            showTooltip         = true,
             maxFragmentListings = 5000,
         },
         diagnostics = {
@@ -796,10 +798,11 @@ function A:UpdateUI()
     else
         f.scanDetailText:SetText("")
         if faction then
-            local hrs = self:HoursSince(self.db.diagnostics.lastFullScanAt)
-            local current = self:GetScan(faction)
-            if not current or not current.scan_timestamp then
-                f.statusText:SetText("|cffffcc55No full scan recorded for this faction yet.|r")
+            -- Newest full scan by anyone (server data) or by this account.
+            local last = self.LastScanTime and self:LastScanTime(faction) or 0
+            local hrs = self:HoursSince(last)
+            if not hrs then
+                f.statusText:SetText("|cffffcc55No full scan of this AH yet. Scan to start its history.|r")
             elseif hrs and hrs >= (self.db.settings.staleHours or 24) then
                 f.statusText:SetText(string.format(
                     "|cffffcc55Data is stale (%.1fh old). A fresh scan is recommended.|r", hrs))

@@ -8,7 +8,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import cast, func, or_, select, text, String
 from sqlalchemy.orm import Session
 
@@ -20,6 +20,8 @@ from ahoracle.models import (
     ScanLog,
 )
 from ahoracle.api.deps import get_db, get_realm
+from ahoracle.export import realm_export
+from ahoracle.realms import find_realm
 
 router = APIRouter()
 
@@ -562,3 +564,15 @@ def get_arbitrage(
 
     out.sort(key=lambda x: x["total_profit"], reverse=True)
     return out
+
+@router.get("/v1/realms/{region}/{slug}/export")
+def realm_price_export(region: str, slug: str, db: Session = Depends(get_db)):
+    """Compact per-realm price table, the data behind the addon's tooltips.
+
+    items: {item_id: [market, min_buyout, avg7, sold14, day]} per faction;
+    see ahoracle/export.py for field definitions.
+    """
+    realm = find_realm(db, region, slug)
+    if realm is None:
+        raise HTTPException(404, f"Unknown realm {region}/{slug}; see /realms")
+    return realm_export(db, realm)

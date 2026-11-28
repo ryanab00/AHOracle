@@ -56,12 +56,29 @@ Backend commands (run from `backend/`):
 | `python cli.py ingest` | Import every supported addon's data found on this machine |
 | `python cli.py ingest --sv-file PATH --region EU` | Import one file; region for addons that don't record it |
 | `python cli.py sources` | List supported AH addons |
+| `GET /v1/realms/{region}/{realm}/export` | Per-realm price table (what the addon's tooltips use) |
 | `python cli.py inspect` | Rows per realm/faction |
 | `python cli.py create-key --name someone` | Issue a contributor API key |
 | `python cli.py realm doomhowl --flavor hardcore` | Correct a realm's game flavor |
 | `python watcher.py` | Watch all addon files and import whenever WoW rewrites them |
 | `python watcher.py --api-url URL --api-key KEY` | Same, but upload to a hosted API instead |
 | `python -m pytest tests` | Run the test suite |
+
+### Installing the addon
+Copy `Addon/AHOracle` into `World of Warcraft/<client>/Interface/AddOns/` (for example
+`_classic_era_` or `_anniversary_`). Copy rather than symlink: the watcher overwrites
+`AHOracle_Data.lua` in the installed copy, and a symlink would write real price data
+into the repo.
+
+### In game
+- **Tooltip prices:** market value, min buyout, 7-day average and recent sales for
+  your realm and faction (the AH you're standing at, otherwise your own). The watcher
+  refreshes the data after every import; `/reload` to load it. `/aho tooltip` toggles.
+- **`/aho price <item link or ID>`** prints the same numbers.
+- **Scan suggestions:** opening an AH whose last full scan (by anyone) is older than
+  24 hours prompts you to scan it.
+- **Price API for other addons:** `AHOracle.API.GetPrice(itemID, "market" | "min" | "avg7" | "sold14")`
+  returns copper per unit, or nil.
 
 ### How to Scan (In-Game)
 1. Open the Auction House in a capital (or Gadgetzan / Booty Bay / Everlook for neutral).
