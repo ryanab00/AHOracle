@@ -13,7 +13,7 @@ export const useAuctionStore = defineStore('auction', {
       this.loading = true
       const toolStore = useToolStore()
       const factionStore = useFactionStore()
-      const url = `http://127.0.0.1:8000/auctions?page=${page}&faction=${factionStore.current}`
+      const url = `${apiBase()}/auctions?page=${page}&faction=${factionStore.current}`
       
       try {
         const data = await toolStore.fetchWithCache(url, forceRefresh)

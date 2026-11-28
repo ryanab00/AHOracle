@@ -11,24 +11,21 @@ export const useItemStore = defineStore('item', {
     loading: false
   }),
   actions: {
+    // /items/{id}/history returns everything the detail page needs in one call:
+    // { item, history: [...], depth: { <faction>: [...] }, listings: [...] }
     async fetchItem(itemId, forceRefresh = false) {
       this.loading = true
       const toolStore = useToolStore()
-      const factionStore = useFactionStore()
-      const faction = factionStore.current
-      
+      const faction = useFactionStore().current
+
       try {
-        const [stats, history, depth, listings] = await Promise.all([
-          toolStore.fetchWithCache(`http://127.0.0.1:8000/items/${itemId}/stats?faction=${faction}`, forceRefresh),
-          toolStore.fetchWithCache(`http://127.0.0.1:8000/items/${itemId}/history`, forceRefresh),
-          toolStore.fetchWithCache(`http://127.0.0.1:8000/items/${itemId}/current_depth?faction=${faction}`, forceRefresh),
-          toolStore.fetchWithCache(`http://127.0.0.1:8000/auctions/${itemId}?faction=${faction}`, forceRefresh)
-        ])
-        
-        this.stats = stats
-        this.history = history || []
-        this.depth = depth || []
-        this.listings = listings || []
+        const data = await toolStore.fetchWithCache(
+          `${apiBase()}/items/${itemId}/history`, forceRefresh
+        )
+        this.stats = { item: data.item }
+        this.history = data.history || []
+        this.depth = (data.depth && data.depth[faction]) || []
+        this.listings = (data.listings || []).filter(l => l.faction === faction)
       } catch (err) {
         console.error('Failed to fetch item:', err)
       } finally {

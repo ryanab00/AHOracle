@@ -73,6 +73,20 @@ Copy `.env.example` to `.env` in the `ahoracle-etl` folder to configure your dat
 
 ---
 
+## 🌐 Deployment (Vercel + Neon)
+
+The site is two Vercel projects pointing at the same GitHub repo:
+
+| Project | Root Directory | Environment variables |
+|---|---|---|
+| API (FastAPI) | `backend` | `DATABASE_URL` = Neon pooled connection string |
+| Web (Nuxt) | `frontend` | `NUXT_PUBLIC_API_BASE` = the API project's URL |
+
+`backend/index.py` exposes the FastAPI app for Vercel; Nuxt is detected automatically.
+Pushing to `main` redeploys both.
+
+---
+
 ## 🗺️ Planned Features (Roadmap)
 
 We are moving away from relying on AHDB and building a fully integrated AHOracle ecosystem.

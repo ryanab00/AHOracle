@@ -1,0 +1,9 @@
+# Only the API package is needed at runtime.
+data/
+tools/
+**/node_modules/
+__pycache__/
+watcher.py
+watcher_gui.py
+cli.py
+.env

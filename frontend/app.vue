@@ -19,7 +19,7 @@ const factionClass = computed(() =>
 
 onMounted(async () => {
   try {
-    const res = await fetch('http://127.0.0.1:8000/last_scan')
+    const res = await fetch(`${apiBase()}/last_scan`)
     scanTimes.value = await res.json()
   } catch (e) {
     console.error("Failed to fetch last scan time")

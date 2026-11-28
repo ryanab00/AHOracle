@@ -14,7 +14,7 @@ const errorMsg = ref(null)
 const loadConsumables = async () => {
   loading.value = true
   errorMsg.value = null
-  const url = `http://127.0.0.1:8000/consumables?quantity=1&faction=${factionStore.current}`
+  const url = `${apiBase()}/consumables?quantity=1&faction=${factionStore.current}`
   
   try {
     consumables.value = await toolStore.fetchWithCache(url, true)
