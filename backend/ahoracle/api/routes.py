@@ -20,6 +20,7 @@ from ahoracle.models import (
     ScanLog,
 )
 from ahoracle.api.deps import get_db, get_realm
+from ahoracle import market
 from ahoracle.export import realm_export
 from ahoracle.realms import find_realm
 
@@ -576,3 +577,36 @@ def realm_price_export(region: str, slug: str, db: Session = Depends(get_db)):
     if realm is None:
         raise HTTPException(404, f"Unknown realm {region}/{slug}; see /realms")
     return realm_export(db, realm)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Terminal: market analytics (see ahoracle/market.py)
+# ─────────────────────────────────────────────────────────────────────────────
+@router.get("/v1/items/search")
+def search(q: str = "", limit: int = 8, db: Session = Depends(get_db)):
+    return market.search_items(db, q, max(1, min(limit, 25)))
+
+
+@router.get("/v1/market/overview")
+def market_overview(realm: DimRealm = Depends(get_realm), db: Session = Depends(get_db)):
+    return {"realm": _realm_json(realm), "factions": market.overview(db, realm.realm_id)}
+
+
+@router.get("/v1/market/movers")
+def market_movers(faction: str = "Horde", window: int = 30, limit: int = 10,
+                  realm: DimRealm = Depends(get_realm), db: Session = Depends(get_db)):
+    return market.movers(db, realm.realm_id, faction, max(3, min(window, 60)), max(1, min(limit, 50)))
+
+
+@router.get("/v1/market/indices")
+def market_indices(faction: str = "Horde", days: int = 90,
+                   realm: DimRealm = Depends(get_realm), db: Session = Depends(get_db)):
+    return market.all_indices(db, realm.realm_id, faction, max(7, min(days, 365)))
+
+
+@router.get("/v1/market/quotes")
+def market_quotes(items: str = "", faction: str = "Horde",
+                  realm: DimRealm = Depends(get_realm), db: Session = Depends(get_db)):
+    """items: comma-separated item IDs (max 100). For watchlists."""
+    ids = [int(x) for x in items.split(",") if x.strip().isdigit()][:100]
+    return market.quotes(db, realm.realm_id, faction, ids)

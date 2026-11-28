@@ -1,66 +1,111 @@
 <script setup>
-import { onMounted, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useFactionStore } from '~/stores/faction'
 import { useItemStore } from '~/stores/item'
-import { useToolStore } from '~/stores/tool'
-import MarketChart from '~/components/MarketChart.vue'
+import { useWatchlistStore } from '~/stores/watchlist'
+import { money } from '~/utils/format'
+import BarChart from '~/components/BarChart.vue'
+import Change from '~/components/Change.vue'
+import LineChart from '~/components/LineChart.vue'
 import OrderBook from '~/components/OrderBook.vue'
 
 const route = useRoute()
 const router = useRouter()
 const factionStore = useFactionStore()
 const itemStore = useItemStore()
-const toolStore = useToolStore()
+const watchlist = useWatchlistStore()
+const quote = ref(null)
 
-onMounted(() => {
-  itemStore.fetchItem(route.params.id)
-})
+const itemId = computed(() => Number(route.params.id))
 
-watch(() => factionStore.current, () => {
-  itemStore.fetchItem(route.params.id)
+async function load() {
+  itemStore.fetchItem(itemId.value)
+  try {
+    const res = await fetch(apiUrl('/v1/market/quotes', { faction: factionStore.current, items: itemId.value }))
+    quote.value = res.ok ? (await res.json())[0] : null
+  } catch { quote.value = null }
+}
+
+const f = computed(() => factionStore.current)
+const pricePoints = computed(() => itemStore.history
+  .filter((h) => h[`${f.value}Price`] != null)
+  .map((h) => [h.time / 1000, h[`${f.value}Price`]]))
+const volumePoints = computed(() => itemStore.history
+  .filter((h) => h[`${f.value}Price`] != null || h[`${f.value}Volume`])
+  .map((h) => [h.time / 1000, h[`${f.value}Volume`] || 0]))
+// Both charts share one time range so their days line up vertically.
+const xRange = computed(() => {
+  const days = [...pricePoints.value, ...volumePoints.value].map((p) => p[0])
+  return days.length ? { min: Math.min(...days) - 43200, max: Math.max(...days) + 43200 } : { min: null, max: null }
 })
+const otherSources = computed(() => itemStore.history.some((h) => (h[`${f.value}Source`] || 'scan') !== 'scan'))
+
+onMounted(() => { watchlist.load(); load() })
+watch(() => factionStore.current, load)
 </script>
 
 <template>
-  <main class="p-8">
-    <div v-if="itemStore.loading" class="max-w-5xl mx-auto">Loading...</div>
+  <main class="mx-auto max-w-6xl px-4 py-5 space-y-4">
+    <div v-if="itemStore.loading && !itemStore.stats" style="color: var(--ink-2)">Loading…</div>
 
-    <div v-else-if="itemStore.stats" class="max-w-5xl mx-auto">
-      <button @click="router.back()" class="text-gray-400 mb-4 hover:text-white transition">&larr; Back</button>
-      
-      <h1 class="text-3xl font-bold mb-6 text-yellow-500">
-        {{ itemStore.stats.item.item_name }} <span class="text-sm text-gray-400">(ID: {{ itemStore.stats.item.item_id }})</span>
-      </h1>
-
-      <!-- Top Chart: Price & Volume over Time -->
-      <div class="bg-gray-800 rounded-lg p-4 mb-6">
-        <h2 class="text-lg font-bold mb-4 border-b border-gray-700 pb-2">Price & Volume History</h2>
-        <MarketChart v-if="itemStore.history.length > 0" :data="itemStore.history" :faction="factionStore.current" />
-        <p v-else class="text-gray-500 text-sm">Not enough data.</p>
+    <template v-else-if="itemStore.stats">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <button class="text-xs hover:underline" style="color: var(--ink-2)" @click="router.back()">← Back</button>
+          <h2 class="text-2xl font-semibold">{{ itemStore.stats.item.item_name }}</h2>
+          <p class="num text-xs" style="color: var(--ink-2)">#{{ itemStore.stats.item.item_id }} · {{ f }}</p>
+        </div>
+        <button class="rounded border px-3 py-1.5 text-sm" :aria-pressed="watchlist.has(itemId)"
+                :style="{ borderColor: 'var(--accent)', color: watchlist.has(itemId) ? '#0b0b0b' : 'var(--accent)', background: watchlist.has(itemId) ? 'var(--accent)' : 'transparent' }"
+                @click="watchlist.toggle(itemId)">
+          {{ watchlist.has(itemId) ? '★ Watching' : '☆ Watch' }} <span class="text-xs opacity-70">({{ watchlist.active }})</span>
+        </button>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-6">
-        <!-- Left: Order Book -->
-        <div class="md:col-span-2 bg-gray-800 rounded-lg p-4">
-          <h2 class="text-lg font-bold mb-4 border-b border-gray-700 pb-2">Cumulative Order Book</h2>
-          <p class="text-xs text-gray-400 mb-2">Shows how many units you can buy before the price jumps.</p>
-          <OrderBook v-if="itemStore.depth.length > 0" :data="itemStore.depth" :faction="factionStore.current" />
-          <p v-else class="text-gray-500 text-sm">No listings found.</p>
-        </div>
+      <!-- Quote strip -->
+      <section class="grid grid-cols-2 gap-3 sm:grid-cols-5" aria-label="Quote">
+        <div class="panel p-3"><p class="panel-title">Ask</p><p class="num mt-1 text-xl">{{ money(quote?.ask) }}</p></div>
+        <div class="panel p-3"><p class="panel-title">Market value</p><p class="num mt-1 text-xl">{{ money(quote?.market) }}</p></div>
+        <div class="panel p-3"><p class="panel-title">1 day</p><p class="mt-1 text-xl"><Change :value="quote?.change_1d ?? null" /></p></div>
+        <div class="panel p-3"><p class="panel-title">7 days</p><p class="mt-1 text-xl"><Change :value="quote?.change_7d ?? null" /></p></div>
+        <div class="panel p-3"><p class="panel-title">Supply</p><p class="num mt-1 text-xl">{{ quote?.supply ?? '—' }}</p></div>
+      </section>
 
-        <!-- Right: Current Listings -->
-        <div class="bg-gray-800 rounded-lg p-4">
-          <h2 class="text-lg font-bold mb-4 border-b border-gray-700 pb-2">Top Listings</h2>
-          <ul class="space-y-2 max-h-[250px] overflow-y-auto pr-2">
-            <li v-for="(l, i) in itemStore.listings" :key="i" class="flex justify-between text-sm border-b border-gray-700/50 pb-1">
-              <span class="text-gray-400">{{ l.stack_size }}x</span>
-              <span class="text-yellow-400 font-mono">{{ toolStore.formatMoney(l.unit_buyout_price) }}</span>
-            </li>
-            <li v-if="itemStore.listings.length === 0" class="text-gray-500">No listings.</li>
-          </ul>
+      <!-- Price and volume: two aligned charts, one axis each -->
+      <section class="panel p-4">
+        <div class="flex items-baseline justify-between">
+          <h3 class="panel-title">Price · market value (or lowest buyout)</h3>
+          <span v-if="otherSources" class="text-xs" style="color: var(--ink-2)">Some days come from aux / Auctionator data</span>
         </div>
+        <LineChart class="mt-2" :points="pricePoints" label="Price" :format="money" :height="230" :x-min="xRange.min" :x-max="xRange.max" />
+        <h3 class="panel-title mt-4">Units gone · sold or expired</h3>
+        <BarChart class="mt-1" :points="volumePoints" label="Units" :height="100" :x-min="xRange.min" :x-max="xRange.max" />
+      </section>
+
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+        <section class="panel p-4 md:col-span-2">
+          <h3 class="panel-title">Order book · cumulative units by price</h3>
+          <OrderBook v-if="itemStore.depth.length > 0" class="mt-2" :data="itemStore.depth" :faction="f" />
+          <p v-else class="mt-2 text-sm" style="color: var(--ink-2)">No current listings.</p>
+        </section>
+        <section class="panel p-4">
+          <h3 class="panel-title">Listings ({{ itemStore.listings.length }})</h3>
+          <div class="mt-2 max-h-72 overflow-y-auto">
+            <table class="term-table">
+              <thead><tr><th class="r">Stack</th><th class="r">Unit buyout</th></tr></thead>
+              <tbody>
+                <tr v-for="(l, i) in itemStore.listings" :key="i">
+                  <td class="r num">{{ l.stack_size }}</td>
+                  <td class="r num">{{ money(l.unit_buyout_price) }}</td>
+                </tr>
+                <tr v-if="!itemStore.listings.length"><td colspan="2" style="color: var(--ink-2)">None.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
       </div>
-    </div>
+    </template>
+    <p v-else style="color: var(--ink-2)">Item not found.</p>
   </main>
 </template>

@@ -16,6 +16,16 @@ const realmValue = computed({
   },
 })
 
+const links = [
+  { to: '/', code: 'OV', label: 'Overview' },
+  { to: '/indices', code: 'IDX', label: 'Indices' },
+  { to: '/watchlist', code: 'WL', label: 'Watchlist' },
+  { to: '/auctions', code: 'AH', label: 'Auction House' },
+  { to: '/consumables', code: 'CON', label: 'Consumables' },
+  { to: '/professions', code: 'PROF', label: 'Professions' },
+  { to: '/arbitrage', code: 'ARB', label: 'Arbitrage' },
+]
+
 const flavorLabel = { era: 'Era', hardcore: 'Hardcore', sod: 'SoD', anniversary: 'Anniversary', tbc: 'TBC' }
 
 // Now holds an object like { Horde: 16999999, Alliance: 16999998 }
@@ -48,58 +58,49 @@ watch(() => realmStore.key, loadScanTimes)
 
 <template>
   <div class="min-h-screen">
-    <header class="bg-gray-800 border-b-2 p-4 flex justify-between items-center transition-colors duration-300" :class="factionClass">
-      
-      <!-- Left: Logo & Nav -->
-      <div class="flex items-center space-x-8">
-        <h1 class="text-2xl font-bold">AHOracle</h1>
-        <nav class="flex space-x-6 text-sm font-medium">
-            <NuxtLink to="/" class="text-gray-400 hover:text-white transition">Auction House</NuxtLink>
-  <NuxtLink to="/professions" class="text-gray-400 hover:text-white transition">Professions</NuxtLink>
-  <NuxtLink to="/consumables" class="text-gray-400 hover:text-white transition">Consumables</NuxtLink>
-  <NuxtLink to="/arbitrage" class="text-gray-400 hover:text-white transition">Arbitrage</NuxtLink>
-        </nav>
-      </div>
-      
-      <!-- Right Side: Realm, Scan Times & Toggle -->
-      <div class="flex items-center space-x-6">
+    <header class="sticky top-0 z-40 border-b" style="background: #000; border-color: var(--grid)">
+      <div class="mx-auto flex max-w-7xl flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2">
+        <NuxtLink to="/" class="num text-lg font-bold tracking-widest" style="color: var(--accent)">AHORACLE</NuxtLink>
+        <CommandBar class="order-last md:order-none" />
 
-        <!-- Realm selector -->
-        <select
-          v-if="realmStore.realms.length"
-          v-model="realmValue"
-          aria-label="Realm"
-          class="bg-gray-900 border border-gray-600 rounded-md px-2 py-1 text-sm text-gray-200"
-        >
-          <option v-for="r in realmStore.realms" :key="`${r.region}-${r.slug}`" :value="`${r.region}-${r.slug}`">
-            {{ r.region }} · {{ r.name }}{{ flavorLabel[r.flavor] ? ` (${flavorLabel[r.flavor]})` : '' }}
-          </option>
-        </select>
-        <span v-else-if="realmStore.loaded" class="text-xs text-gray-500">No realms yet</span>
+        <div class="ml-auto flex items-center gap-3">
+          <select
+            v-if="realmStore.realms.length" v-model="realmValue" aria-label="Realm"
+            class="num rounded px-2 py-1 text-xs" style="background: var(--panel); border: 1px solid var(--hairline); color: var(--ink)"
+          >
+            <option v-for="r in realmStore.realms" :key="`${r.region}-${r.slug}`" :value="`${r.region}-${r.slug}`">
+              {{ r.region }} · {{ r.name }}{{ flavorLabel[r.flavor] ? ` (${flavorLabel[r.flavor]})` : '' }}
+            </option>
+          </select>
+          <span v-else-if="realmStore.loaded" class="text-xs" style="color: var(--ink-2)">No realms yet</span>
 
-        <!-- Individual Faction Scan Times -->
-        <div class="flex flex-col items-end text-xs font-medium space-y-0.5">
-          <div class="text-gray-400">
-            Horde: <span class="text-red-400">{{ toolStore.formatTimeAgo(scanTimes.Horde) }}</span>
+          <div class="num hidden text-right text-[11px] leading-tight sm:block" style="color: var(--ink-2)" title="Last full scan per faction">
+            <div>H {{ toolStore.formatTimeAgo(scanTimes.Horde) }}</div>
+            <div>A {{ toolStore.formatTimeAgo(scanTimes.Alliance) }}</div>
           </div>
-          <div class="text-gray-400">
-            Alliance: <span class="text-blue-400">{{ toolStore.formatTimeAgo(scanTimes.Alliance) }}</span>
-          </div>
+
+          <button @click="toggleFaction" class="rounded border px-3 py-1 text-xs font-bold" :class="factionClass"
+                  :aria-label="`Faction: ${factionStore.current}. Click to switch.`">
+            {{ factionStore.current }}
+          </button>
         </div>
-        
-        <!-- Toggle Button -->
-        <button 
-          @click="toggleFaction"
-          class="px-6 py-1.5 rounded-md text-sm font-bold transition-all duration-300 border hover:scale-105"
-          :class="factionClass"
-        >
-          {{ factionStore.current }}
-        </button>
       </div>
-      
+
+      <nav class="mx-auto flex max-w-7xl gap-1 overflow-x-auto px-4 pb-1.5 text-xs" aria-label="Main">
+        <NuxtLink v-for="l in links" :key="l.to" :to="l.to"
+                  class="whitespace-nowrap rounded px-2 py-1 hover:brightness-150"
+                  :active-class="l.to === '/' ? '' : 'nav-active'" exact-active-class="nav-active"
+                  style="color: var(--ink-2)">
+          <span class="num mr-1" style="color: var(--accent)">{{ l.code }}</span>{{ l.label }}
+        </NuxtLink>
+      </nav>
     </header>
 
     <!-- Keyed on realm so every page reloads its data when the realm changes. -->
     <NuxtPage v-if="realmStore.loaded" :key="realmStore.key" />
   </div>
 </template>
+
+<style>
+.nav-active { background: var(--panel-2); color: var(--ink) !important; }
+</style>

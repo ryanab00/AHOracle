@@ -1,95 +1,167 @@
 <script setup>
-import { ref, watch, onMounted, computed } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useFactionStore } from '~/stores/faction'
-import { useAuctionStore } from '~/stores/auction'
-import { useToolStore } from '~/stores/tool'
+import { useWatchlistStore } from '~/stores/watchlist'
+import { ago, compact, money } from '~/utils/format'
+import Change from '~/components/Change.vue'
+import Sparkline from '~/components/Sparkline.vue'
 
-const factionStore = useFactionStore()
-const auctionStore = useAuctionStore()
-const toolStore = useToolStore()
+const faction = useFactionStore()
+const watchlist = useWatchlistStore()
 
-const page = ref(1)
-const search = ref('')
-let debounceTimer = null
+const overview = ref(null)
+const indices = ref([])
+const movers = ref({ gainers: [], losers: [] })
+const quotes = ref([])
+const loading = ref(true)
 
-// Fetch with server-side search when text changes
-watch(search, (newVal) => {
-  clearTimeout(debounceTimer)
-  debounceTimer = setTimeout(() => {
-    page.value = 1
-    auctionStore.fetchAuctions(page.value, newVal)
-  }, 300)
-})
+async function get(path, params) {
+  const res = await fetch(apiUrl(path, params))
+  if (!res.ok) throw new Error(`${path}: ${res.status}`)
+  return res.json()
+}
 
-watch([page, () => factionStore.current], () => {
-  auctionStore.fetchAuctions(page.value, search.value)
-})
+async function load() {
+  loading.value = true
+  const f = faction.current
+  try {
+    const [o, idx, mv] = await Promise.all([
+      get('/v1/market/overview'),
+      get('/v1/market/indices', { faction: f, days: 60 }),
+      get('/v1/market/movers', { faction: f, limit: 8 }),
+    ])
+    overview.value = o
+    indices.value = idx
+    movers.value = mv
+  } catch (e) {
+    console.error(e)
+  } finally {
+    loading.value = false
+  }
+  loadQuotes()
+}
 
-onMounted(() => {
-  auctionStore.fetchAuctions(page.value, search.value)
-})
+async function loadQuotes() {
+  if (!watchlist.items.length) { quotes.value = []; return }
+  try {
+    quotes.value = await get('/v1/market/quotes', { faction: faction.current, items: watchlist.items.join(',') })
+  } catch (e) { console.error(e) }
+}
+
+const book = computed(() => overview.value?.factions?.[faction.current] || null)
+const otherFaction = computed(() => (faction.current === 'Horde' ? 'Alliance' : 'Horde'))
+const otherBook = computed(() => overview.value?.factions?.[otherFaction.value] || null)
+
+onMounted(() => { watchlist.load(); load() })
+watch(() => faction.current, load)
+watch(() => watchlist.items.join(','), loadQuotes)
 </script>
 
 <template>
-  <main class="p-8">
-    <div class="max-w-6xl mx-auto">
-      <div class="bg-gray-800 rounded-lg shadow-lg overflow-hidden">
-        
-        <!-- Header with Title, Search, and Pagination -->
-        <div class="p-4 border-b border-gray-700 flex flex-wrap justify-between items-center gap-4">
-          <h2 class="text-xl">{{ factionStore.current }} Auction House</h2>
-          
-          <div class="flex items-center gap-4">
-            <!-- Search Bar -->
-            <input 
-              v-model="search"
-              type="text" 
-              placeholder="Search name or ID..." 
-              class="bg-gray-900 text-white px-3 py-1.5 rounded border border-gray-600 text-sm w-64 focus:outline-none focus:border-blue-500" 
-            />
-            
-            <!-- Pagination -->
-            <div class="space-x-2 flex items-center">
-              <button :disabled="page === 1" @click="page--" class="px-4 py-2 bg-gray-700 rounded disabled:opacity-50 hover:bg-gray-600 transition">Prev</button>
-              <span class="px-4 py-2">Page {{ page }}</span>
-              <button @click="page++" class="px-4 py-2 bg-gray-700 rounded hover:bg-gray-600 transition">Next</button>
-            </div>
+  <main class="mx-auto max-w-7xl px-4 py-5 space-y-4">
+    <div class="flex flex-wrap items-baseline justify-between gap-2">
+      <h2 class="text-lg font-semibold">
+        {{ overview?.realm?.name || '…' }} · {{ faction.current }} market
+      </h2>
+      <p class="text-xs" style="color: var(--ink-2)">
+        Prices are the day's lowest unit buyout. Last full scan {{ ago(book?.last_scan) }}.
+      </p>
+    </div>
+
+    <!-- Market size -->
+    <section class="grid grid-cols-2 gap-3 md:grid-cols-5" aria-label="Market size">
+      <div class="panel p-3">
+        <p class="panel-title">AH market cap</p>
+        <p class="num mt-1 text-2xl">{{ book ? compact(Math.round(book.market_cap / 10000)) + 'g' : '—' }}</p>
+        <p class="text-xs mt-1" style="color: var(--ink-2)">{{ otherFaction }}: {{ otherBook ? compact(Math.round(otherBook.market_cap / 10000)) + 'g' : '—' }}</p>
+      </div>
+      <div class="panel p-3">
+        <p class="panel-title">Listings</p>
+        <p class="num mt-1 text-2xl">{{ book ? book.listings.toLocaleString() : '—' }}</p>
+        <p class="text-xs mt-1" style="color: var(--ink-2)">{{ otherFaction }}: {{ otherBook ? otherBook.listings.toLocaleString() : '—' }}</p>
+      </div>
+      <div class="panel p-3">
+        <p class="panel-title">Units listed</p>
+        <p class="num mt-1 text-2xl">{{ book ? compact(book.units) : '—' }}</p>
+        <p class="text-xs mt-1" style="color: var(--ink-2)">{{ otherFaction }}: {{ otherBook ? compact(otherBook.units) : '—' }}</p>
+      </div>
+      <div class="panel p-3">
+        <p class="panel-title">Distinct items</p>
+        <p class="num mt-1 text-2xl">{{ book ? book.items.toLocaleString() : '—' }}</p>
+        <p class="text-xs mt-1" style="color: var(--ink-2)">{{ otherFaction }}: {{ otherBook ? otherBook.items.toLocaleString() : '—' }}</p>
+      </div>
+      <div class="panel p-3">
+        <p class="panel-title">Sellers</p>
+        <p class="num mt-1 text-2xl">{{ book?.sellers ? book.sellers.toLocaleString() : '—' }}</p>
+        <p class="text-xs mt-1" style="color: var(--ink-2)">{{ book && !book.sellers ? 'Scan source records no sellers' : `${otherFaction}: ${otherBook?.sellers || '—'}` }}</p>
+      </div>
+    </section>
+
+    <!-- Indices -->
+    <section aria-labelledby="idx-title">
+      <div class="mb-2 flex items-baseline justify-between">
+        <h3 id="idx-title" class="panel-title">Economy indices · base 100</h3>
+        <NuxtLink to="/indices" class="text-xs hover:underline" style="color: var(--series-1)">All indices →</NuxtLink>
+      </div>
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        <NuxtLink v-for="i in indices" :key="i.key" :to="`/indices#${i.key}`" class="panel block p-3 hover:brightness-125">
+          <p class="text-sm font-medium">{{ i.label }}</p>
+          <div class="mt-1 flex items-baseline justify-between">
+            <span class="num text-xl">{{ i.latest ?? '—' }}</span>
+            <Change :value="i.change_7d" />
+          </div>
+          <p class="num text-xs" style="color: var(--ink-2)">Basket {{ money(i.cost) }} · 30d <Change :value="i.change_30d" /></p>
+          <Sparkline class="mt-2" :points="i.points.map(p => [p.day, p.level])" :width="200" :height="34" :format="v => v.toFixed(1)" />
+        </NuxtLink>
+        <p v-if="!loading && !indices.length" class="text-sm" style="color: var(--ink-2)">No index data for this faction yet.</p>
+      </div>
+    </section>
+
+    <div class="grid grid-cols-1 gap-4 lg:grid-cols-3">
+      <!-- Movers -->
+      <section id="movers" class="panel p-3 lg:col-span-2" aria-labelledby="mov-title">
+        <div class="flex flex-wrap items-baseline justify-between gap-x-3">
+          <h3 id="mov-title" class="panel-title">Movers vs. 30-day median</h3>
+          <span class="text-xs" style="color: var(--ink-2)">Items with 3+ listings that moved more than 1 robust σ</span>
+        </div>
+        <div class="mt-2 grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div v-for="side in ['gainers', 'losers']" :key="side" class="overflow-x-auto">
+            <p class="text-xs mb-1 font-medium" :style="{ color: side === 'gainers' ? 'var(--up)' : 'var(--down)' }">
+              {{ side === 'gainers' ? '▲ Gainers' : '▼ Losers' }}
+            </p>
+            <table class="term-table">
+              <thead><tr><th>Item</th><th class="r">Ask</th><th class="r">Change</th></tr></thead>
+              <tbody>
+                <tr v-for="m in movers[side]" :key="m.item_id">
+                  <td class="max-w-[12rem] truncate"><NuxtLink :to="`/item/${m.item_id}`" class="hover:underline">{{ m.item_name }}</NuxtLink></td>
+                  <td class="r num" :title="`30-day median ${money(m.baseline)}, ${m.listings} listings`">{{ money(m.ask) }}</td>
+                  <td class="r"><Change :value="m.change_pct" :digits="0" /></td>
+                </tr>
+                <tr v-if="!movers[side].length"><td colspan="3" style="color: var(--ink-2)">None right now.</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
+      </section>
 
-        <!-- Data Table -->
-        <div v-if="auctionStore.loading" class="p-8 text-center text-gray-400">Loading summary...</div>
-        
-        <table v-else-if="auctionStore.items.length > 0" class="w-full text-left">
-          <thead class="bg-gray-900 text-gray-400 text-sm">
-            <tr>
-              <th class="p-3">Item</th>
-              <th class="p-3 text-right">Total Available</th>
-              <th class="p-3 text-right">Listings</th>
-              <th class="p-3 text-right">Min Price</th>
-              <th class="p-3 text-right">Max Price</th>
+      <!-- Watchlist -->
+      <section class="panel p-3" aria-labelledby="wl-title">
+        <div class="flex items-baseline justify-between">
+          <h3 id="wl-title" class="panel-title">Watchlist · {{ watchlist.active }}</h3>
+          <NuxtLink to="/watchlist" class="text-xs hover:underline" style="color: var(--series-1)">Manage →</NuxtLink>
+        </div>
+        <table class="term-table mt-2">
+          <thead><tr><th>Item</th><th class="r">Ask</th><th class="r">7d</th></tr></thead>
+          <tbody>
+            <tr v-for="q in quotes" :key="q.item_id">
+              <td class="max-w-[10rem] truncate"><NuxtLink :to="`/item/${q.item_id}`" class="hover:underline">{{ q.item_name }}</NuxtLink></td>
+              <td class="r num">{{ money(q.ask) }}</td>
+              <td class="r"><Change :value="q.change_7d" :digits="0" /></td>
             </tr>
-          </thead>
-          <tbody class="divide-y divide-gray-700">
-            <tr v-for="item in auctionStore.items" :key="item.item_id" class="hover:bg-gray-700/50 transition-colors">
-              <td class="p-3">
-                <NuxtLink :to="`/item/${item.item_id}`" class="text-blue-400 hover:underline font-medium">
-                  {{ item.item_name }}
-                </NuxtLink>
-              </td>
-              <td class="p-3 text-right font-mono text-gray-300">{{ item.total_quantity }}</td>
-              <td class="p-3 text-right font-mono text-gray-500">{{ item.num_listings }}</td>
-              <td class="p-3 text-right font-mono text-green-400">{{ toolStore.formatMoney(item.min_price) }}</td>
-              <td class="p-3 text-right font-mono text-red-400">{{ toolStore.formatMoney(item.max_price) }}</td>
-            </tr>
+            <tr v-if="!quotes.length"><td colspan="3" style="color: var(--ink-2)">Empty. Try <span class="num" style="color: var(--accent)">WL ADD black lotus</span>.</td></tr>
           </tbody>
         </table>
-
-        <div v-else class="p-8 text-center text-gray-500 italic">
-          No items found matching your search.
-        </div>
-
-      </div>
+      </section>
     </div>
   </main>
 </template>

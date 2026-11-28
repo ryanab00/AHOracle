@@ -38,3 +38,44 @@ body {
 .page-leave-to {
   opacity: 0;
 }
+// ── Terminal theme ────────────────────────────────────────────────────────
+// Dark chart/ink values from the data-viz reference palette (dark mode).
+:root {
+  color-scheme: dark;
+  --page: #0b0b0b;
+  --panel: #191919;
+  --panel-2: #222222;
+  --ink: #efefef;
+  --ink-2: #9c9c9c;
+  --grid: #303030;
+  --axis: #474747;
+  --hairline: rgba(255, 255, 255, 0.10);
+  --series-1: #338ced;
+  --up: #53c556;
+  --down: #eb6263;
+  --accent: #fbb315;     // command bar / brand only, never data
+}
+
+body { background-color: var(--page); color: var(--ink); }
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--hairline);
+  border-radius: 6px;
+}
+.panel-title {
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+.num { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+.term-table { width: 100%; font-size: 0.85rem; }
+.term-table th {
+  text-align: left; font-weight: 500; color: var(--ink-2);
+  font-size: 0.72rem; letter-spacing: 0.05em; text-transform: uppercase;
+  padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--grid);
+}
+.term-table td { padding: 0.35rem 0.6rem; border-bottom: 1px solid #222; }
+.term-table tr:hover td { background: var(--panel-2); }
+.term-table .r { text-align: right; }

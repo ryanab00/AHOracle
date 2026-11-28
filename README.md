@@ -103,6 +103,23 @@ into the repo.
 with daily scans most vanishes are **unknown** (sold or expired). A seller reposting the same stack at a
 new price is **relisted**, not a sale.
 
+## 📈 The terminal
+
+The web UI is built like a market terminal:
+
+- **Command bar** (`/` or Ctrl+K): type an item name, or a function code and Enter.
+  `IDX HERBS` · `MOV` · `WL ADD black lotus` · `AH` · `ARB` · `HELP`.
+- **Overview**: AH market cap, listings and units per faction; economy index cards;
+  top movers; your watchlist.
+- **Economy indices**: fixed baskets (raid consumables, herbs, ore & bars, cloth &
+  leather, enchanting) priced at the day's lowest buyouts and **chain-linked** from 100,
+  so items going in and out of stock don't move an index; only price changes do.
+- **Movers**: each item's latest ask against its 30-day median, scored with a
+  median-absolute-deviation z-score and limited to items with 3+ competing listings,
+  so a single overpriced stack doesn't top the list.
+- **Watchlists**: multiple named lists with ask, 1d/7d change and 30-day sparklines
+  (saved in the browser for now).
+
 ## 🧪 Modules
 
 - **Market Dashboard:** Browse unique items with min/max prices and total supply.
