@@ -20,6 +20,7 @@ const links = [
   { to: '/', code: 'OV', label: 'Overview' },
   { to: '/indices', code: 'IDX', label: 'Indices' },
   { to: '/watchlist', code: 'WL', label: 'Watchlist' },
+  { to: '/analyst', code: 'ASK', label: 'Analyst' },
   { to: '/auctions', code: 'AH', label: 'Auction House' },
   { to: '/consumables', code: 'CON', label: 'Consumables' },
   { to: '/professions', code: 'PROF', label: 'Professions' },

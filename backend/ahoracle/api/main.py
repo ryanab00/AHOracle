@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .deps import init_db
+from .analyst_routes import router as analyst_router
 from .ingest import router as ingest_router
 from .routes import router
 
@@ -33,6 +34,7 @@ app.add_middleware(
 
 app.include_router(router)
 app.include_router(ingest_router)
+app.include_router(analyst_router)
 
 
 @app.get("/")

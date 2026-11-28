@@ -12,6 +12,7 @@
   "dependencies": {
     "@pinia/nuxt": "^1.0.3",
     "chart.js": "^4.6.1",
+    "marked": "14.1.4",
     "nuxt": "^4.6.2",
     "pinia": "^4.1.0",
     "vue": "^3.5.44",

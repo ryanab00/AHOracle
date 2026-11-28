@@ -120,6 +120,32 @@ The web UI is built like a market terminal:
 - **Watchlists**: multiple named lists with ask, 1d/7d change and 30-day sparklines
   (saved in the browser for now).
 
+## 🤖 The analyst (Claude)
+
+`ASK <question>` in the command bar, or the **Analyst** page, answers questions like
+*"Should I craft or buy 5 Greater Fire Protection Potions?"* or *"Which raid consumables are
+cheaper on Alliance?"* using live realm data.
+
+- **How it works:** `POST /v1/analyst` runs a tool-use loop with Claude (`claude-opus-5-5`)
+  via the Anthropic SDK's Tool Runner (`backend/ahoracle/analyst/`). The model has nine
+  read-only tools over the same analytics the terminal uses: item search, quotes, price
+  history, exact cost to buy N units from the order book, cross-faction comparison, movers,
+  indices, recursive craft-vs-buy costing, and market freshness. The UI shows which tools
+  each answer used.
+- **Grounding:** the system prompt requires every number to come from a tool result, and
+  flags stale data and thin markets. Tool errors go back to the model as errors rather
+  than crashing the request.
+- **Cost controls:** prompt caching across loop turns, a 10-turn cap per question, per-IP
+  and daily rate limits, and `AHORACLE_ANALYST=off`.
+- **Tests:** `tests/test_analyst.py` drives the real SDK loop against a scripted fake API
+  (parallel tool calls, tool errors, refusals, running out of turns). No network needed.
+- **Eval:** `python tools/eval_analyst.py --realm doomhowl --yes` asks real questions and
+  grades the answers against ground truth computed from the database (gold amounts within
+  3%, the right verdict or faction, the right tools, no invented prices). It calls the paid
+  API, so it only runs with `--yes`, and it prints token usage and estimated cost.
+
+Set `ANTHROPIC_API_KEY` on the API server (or `ant auth login`) to enable it.
+
 ## 🧪 Modules
 
 - **Market Dashboard:** Browse unique items with min/max prices and total supply.
