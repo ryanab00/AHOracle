@@ -2,7 +2,8 @@
 """AHOracle command line.
 
 Commands:
-    ingest       Parse a SavedVariables file into the local DB (or upload, if configured)
+    ingest       Import AH addon data (AHOracle, AHDB, aux, Auctionator) into the DB
+    sources      List supported addons
     inspect      Row counts per realm / faction
     create-key   Create a contributor API key for POST /v1/ingest
     realm        Show or correct a realm's flavor
@@ -26,8 +27,10 @@ from sqlalchemy import func, select  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from ahoracle.auth import create_contributor  # noqa: E402
-from ahoracle.config import find_sv_file, load as load_config  # noqa: E402
+from ahoracle.config import find_addon_files, load as load_config  # noqa: E402
+from ahoracle.sources import SOURCES, source_for  # noqa: E402
 from ahoracle.db import default_db_url, make_engine  # noqa: E402
+from ahoracle.schema import ensure_schema  # noqa: E402
 from ahoracle.models import (  # noqa: E402
     AuctionEventLog, Base, Contributor, DimItem, DimRealm, LiveAuctionBook, MarketDaily, ScanLog,
 )
@@ -37,29 +40,40 @@ from ahoracle.uploader import format_result, process_file  # noqa: E402
 
 def _engine(args):
     engine = make_engine(args.db or default_db_url())
-    Base.metadata.create_all(engine)
+    ensure_schema(engine)
     return engine
 
 
 def cmd_ingest(args) -> int:
     cfg = load_config()
-    sv = args.sv_file or (Path(cfg["sv_file"]) if cfg.get("sv_file") else None) or find_sv_file()
-    if not sv or not Path(sv).exists():
-        print("error: could not find AHOracle.lua; pass --sv-file", file=sys.stderr)
+    files = [Path(f) for f in args.sv_file] if args.sv_file else find_addon_files()
+    files = [f for f in files if f.exists()]
+    if not files:
+        print("error: no supported AH addon data found; pass --sv-file", file=sys.stderr)
         return 1
     if args.db:
         cfg["db_url"] = args.db
+    if args.region:
+        cfg["region"] = args.region
     if args.realm:
-        cfg["realm"], cfg["region"] = args.realm, args.region or "US"
+        cfg["realm"] = args.realm
+    cfg["region"] = cfg.get("region") or "US"
     if args.local:
         cfg["api_url"] = cfg["api_key"] = None
 
-    mode, results = process_file(Path(sv), cfg)
-    print(f"{sv}  ->  {mode}")
-    for r in results:
-        print("  " + format_result(r))
-    if not results:
-        print("  (no scans found)")
+    for f in files:
+        src = source_for(f)
+        try:
+            mode, results = process_file(f, cfg)
+        except Exception as e:
+            print(f"{f}")
+            print(f"  error: {e.__class__.__name__}: {e}")
+            continue
+        print(f"{f}  [{src.label if src else '?'} -> {mode}]")
+        for r in results:
+            print("  " + format_result(r))
+        if not results:
+            print("  (nothing to import)")
     return 0
 
 
@@ -83,6 +97,12 @@ def cmd_inspect(args) -> int:
                   f"{events.get(key, 0):>8,} {bars.get(key, 0):>11,}")
         print(f"\nitems: {s.scalar(select(func.count()).select_from(DimItem)):,}   "
               f"contributors: {s.scalar(select(func.count()).select_from(Contributor))}")
+    return 0
+
+
+def cmd_sources(args) -> int:
+    for src in SOURCES:
+        print(f"{src.name:<12} {src.label:<20} {', '.join(src.files)}")
     return 0
 
 
@@ -114,13 +134,15 @@ def main() -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("ingest", help="Parse SavedVariables into the DB (or upload if configured)")
-    p.add_argument("--sv-file", type=Path)
-    p.add_argument("--realm", help="Realm for files from addon < 1.4")
-    p.add_argument("--region", help="Region for --realm (default US)")
+    p.add_argument("--sv-file", type=Path, action="append",
+                   help="File to read (repeatable); default: every supported addon file found")
+    p.add_argument("--realm", help="Realm for files that don't record it (AHOracle < 1.4)")
+    p.add_argument("--region", help="Region for addons that don't record it (default US)")
     p.add_argument("--local", action="store_true", help="Ignore configured API, write locally")
     p.set_defaults(fn=cmd_ingest)
 
     sub.add_parser("inspect", help="Row counts per realm/faction").set_defaults(fn=cmd_inspect)
+    sub.add_parser("sources", help="List supported AH addons").set_defaults(fn=cmd_sources)
 
     p = sub.add_parser("create-key", help="Create a contributor API key")
     p.add_argument("--name", required=True)

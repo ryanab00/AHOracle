@@ -1,6 +1,7 @@
 """POST /v1/ingest — authenticated scan upload for contributors.
 
-Request:  JSON body `IngestRequest`, optionally gzip-compressed
+Request:  JSON body `IngestRequest` (full `scans` and/or daily `prices`),
+          optionally gzip-compressed
           (Content-Encoding: gzip). Header `X-API-Key: aho_...`.
 Response: one result per scan (accepted / skipped / rejected + reason).
 """
@@ -13,13 +14,13 @@ import zlib
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..auth import contributor_for_key
-from ..models import ScanLog
-from ..pipeline import ingest_scan
+from ..models import ImportLog, ScanLog
+from ..pipeline import ingest_prices, ingest_scan
 from ..realms import normalize_region
 from .deps import get_db
 
@@ -29,6 +30,8 @@ MAX_BODY_BYTES = 64 * 1024 * 1024      # after decompression
 MAX_FUTURE_SECONDS = 5 * 60            # clock skew allowance
 MAX_AGE_SECONDS = 7 * 86400            # don't accept stale scans
 MAX_SCANS_PER_HOUR = 30                # per contributor
+MAX_PRICE_BATCHES_PER_HOUR = 60        # per contributor
+MAX_PRICE_AGE_SECONDS = 180 * 86400    # price history older than this is ignored
 
 
 class ListingIn(BaseModel):
@@ -61,8 +64,30 @@ class ScanIn(BaseModel):
     listings: list[ListingIn] = Field(max_length=200_000)
 
 
+class PriceObservationIn(BaseModel):
+    item_id: int = Field(ge=1, le=10_000_000)
+    day: int = Field(description="Epoch seconds of 00:00 UTC on the observed day")
+    min_buyout: int = Field(ge=1, le=100_000_000_000)
+    quantity: int | None = Field(default=None, ge=0, le=10_000_000)
+
+
+class PricesIn(BaseModel):
+    """Daily minimum prices from an addon that doesn't keep full scans."""
+    source: str = Field(pattern=r"^[a-z0-9][a-z0-9\-]{0,23}$")
+    realm: RealmIn
+    faction: Literal["Alliance", "Horde", "Neutral"]
+    observations: list[PriceObservationIn] = Field(min_length=1, max_length=200_000)
+
+
 class IngestRequest(BaseModel):
-    scans: list[ScanIn] = Field(min_length=1, max_length=6)
+    scans: list[ScanIn] = Field(default=[], max_length=6)
+    prices: list[PricesIn] = Field(default=[], max_length=10)
+
+    @model_validator(mode="after")
+    def _not_empty(self):
+        if not self.scans and not self.prices:
+            raise ValueError("send at least one of `scans` or `prices`")
+        return self
 
 
 async def _read_body(request: Request) -> bytes:
@@ -103,8 +128,35 @@ async def ingest(
     ) or 0
     if recent + len(payload.scans) > MAX_SCANS_PER_HOUR:
         raise HTTPException(429, f"Rate limit: {MAX_SCANS_PER_HOUR} scans per hour")
+    recent_imports = db.scalar(
+        select(func.count()).select_from(ImportLog)
+        .where(ImportLog.contributor_id == contributor.contributor_id,
+               ImportLog.imported_at >= now - 3600)
+    ) or 0
+    if recent_imports + len(payload.prices) > MAX_PRICE_BATCHES_PER_HOUR:
+        raise HTTPException(429, f"Rate limit: {MAX_PRICE_BATCHES_PER_HOUR} price batches per hour")
 
     results = []
+    for batch in payload.prices:
+        if normalize_region(batch.realm.region) == "??":
+            results.append({"faction": batch.faction, "realm": batch.realm.name, "source": batch.source,
+                            "status": "rejected", "reason": f"unknown region {batch.realm.region!r}"})
+            continue
+        rec = batch.model_dump()
+        # Day-align, and ignore anything outside the accepted window.
+        rec["observations"] = [
+            {**o, "day": o["day"] // 86400 * 86400} for o in rec["observations"]
+            if now - MAX_PRICE_AGE_SECONDS <= o["day"] <= now + MAX_FUTURE_SECONDS
+        ]
+        if not rec["observations"]:
+            results.append({"faction": batch.faction, "realm": batch.realm.name, "source": batch.source,
+                            "status": "rejected", "reason": "no observations within the last 180 days"})
+            continue
+        r = ingest_prices(db, rec, contributor_id=contributor.contributor_id, now=now)
+        contributor.listings_dropped += r["dropped"]
+        results.append({**r, "status": "accepted"})
+        db.commit()
+
     for scan in payload.scans:
         reason = None
         if normalize_region(scan.realm.region) == "??":

@@ -154,6 +154,9 @@ class MarketDaily(Base):
     sold_units:   Mapped[int] = mapped_column(Integer, default=0)
     sold_value:   Mapped[int] = mapped_column(BigInteger, default=0)  # sum(price*qty), for VWAP
     unknown_units: Mapped[int] = mapped_column(Integer, default=0)    # vanished, sold-or-expired
+    # "scan" when built from full scans; otherwise the price-point source
+    # ("aux", "auctionator", ...), which only supplies min_buyout/supply.
+    source:       Mapped[str] = mapped_column(String(24), default="scan")
 
     __table_args__ = (
         Index("idx_md_realm_faction_day", "realm_id", "faction", "day"),
@@ -184,10 +187,30 @@ class ScanLog(Base):
     )
 
 
+class ImportLog(Base):
+    """One row per batch of price points (from aux, Auctionator, fragments...)."""
+    __tablename__ = "import_log"
+
+    import_id:      Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    realm_id:       Mapped[int] = mapped_column(Integer)
+    faction:        Mapped[str] = mapped_column(String(10))
+    source:         Mapped[str] = mapped_column(String(24))
+    observations:   Mapped[int] = mapped_column(Integer)
+    rows_written:   Mapped[int] = mapped_column(Integer)
+    first_day:      Mapped[int] = mapped_column(BigInteger, nullable=True)
+    last_day:       Mapped[int] = mapped_column(BigInteger, nullable=True)
+    imported_at:    Mapped[int] = mapped_column(BigInteger)
+    contributor_id: Mapped[int] = mapped_column(Integer, nullable=True)
+
+    __table_args__ = (
+        Index("idx_import_contrib_ts", "contributor_id", "imported_at"),
+    )
+
+
 # Faction values accepted everywhere.
 FACTIONS = ("Alliance", "Horde", "Neutral")
 
 __all__ = [
     "Base", "DimRealm", "DimItem", "Contributor", "LiveAuctionBook",
-    "AuctionEventLog", "MarketDaily", "ScanLog", "FACTIONS",
+    "AuctionEventLog", "MarketDaily", "ScanLog", "ImportLog", "FACTIONS",
 ]

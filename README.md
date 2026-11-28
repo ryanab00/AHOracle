@@ -1,20 +1,25 @@
 # AH Oracle
 
-An open-source, community-driven auction house data platform for WoW Classic realms:
-an addon collects scans, a desktop watcher uploads them, and a FastAPI service serves
-per-realm market data to a Nuxt dashboard and to anyone who wants the API.
+An open-source, community-driven auction house data platform for WoW Classic realms.
+A desktop watcher reads the data that AH addons players already use (AHOracle, AuctionDB,
+aux, Auctionator) and contributes it; a FastAPI service serves per-realm market data
+to a Nuxt dashboard and to anyone who wants the API.
 
 ## 🏗️ Architecture
 
 ```
-AHOracle addon (Lua)  →  SavedVariables  →  watcher  ─┬─ local mode:  SQLite (backend/ahoracle.db)
-                                                       └─ upload mode: POST /v1/ingest → hosted Postgres
+AHOracle / AuctionDB / aux / Auctionator
+        → SavedVariables → watcher (sources/ parsers) ─┬─ local mode:  SQLite (backend/ahoracle.db)
+                                                        └─ upload mode: POST /v1/ingest → hosted Postgres
                                                                               ↓
                                                           FastAPI read API  →  Nuxt dashboard
 ```
 
 - **Addon:** player-initiated category scans plus passive fragment capture. Each scan records
   realm, region, faction, client version and the raw time-left code of every listing.
+- **Addon parsers** (`backend/ahoracle/sources/`): one small class per AH addon, turning its
+  SavedVariables into *full scans* (every listing) or *price points* (daily minimums).
+  See [docs/SOURCES.md](docs/SOURCES.md) to add another addon.
 - **Pipeline** (`backend/ahoracle/pipeline.py`): diffs each scan against the previous order book,
   classifies vanished listings (SOLD / RELISTED / UNKNOWN), drops outlier prices, and merges the scan
   into one daily bar per realm/faction/item. Runs on SQLite and PostgreSQL.
@@ -27,7 +32,7 @@ AHOracle addon (Lua)  →  SavedVariables  →  watcher  ─┬─ local mode:  
 
 - Python 3.10+
 - Node.js 18+
-- WoW Classic with the AHOracle addon (`Addon/AHOracle`) or AuctionDB (AHDB)
+- WoW Classic with any supported AH addon: AHOracle (`Addon/AHOracle`), AuctionDB, aux or Auctionator
 
 ## 🚀 Setup & Installation
 
@@ -48,12 +53,14 @@ Backend commands (run from `backend/`):
 
 | Command | What it does |
 |---|---|
-| `python cli.py ingest` | Parse the detected SavedVariables file into the local DB |
-| `python cli.py ingest --realm Doomhowl --region US` | Same, for files from addon < 1.4 (no realm recorded) |
+| `python cli.py ingest` | Import every supported addon's data found on this machine |
+| `python cli.py ingest --sv-file PATH --region EU` | Import one file; region for addons that don't record it |
+| `python cli.py sources` | List supported AH addons |
 | `python cli.py inspect` | Rows per realm/faction |
 | `python cli.py create-key --name someone` | Issue a contributor API key |
 | `python cli.py realm doomhowl --flavor hardcore` | Correct a realm's game flavor |
-| `python watcher.py --api-url URL --api-key KEY` | Watch the SV file and upload instead of writing locally |
+| `python watcher.py` | Watch all addon files and import whenever WoW rewrites them |
+| `python watcher.py --api-url URL --api-key KEY` | Same, but upload to a hosted API instead |
 | `python -m pytest tests` | Run the test suite |
 
 ### How to Scan (In-Game)
@@ -69,7 +76,8 @@ Backend commands (run from `backend/`):
 | `dim_items` | dimension | item names and metadata |
 | `live_auction_book` | hot | current listings per realm+faction, replaced each full scan |
 | `auction_event_log` | warm | vanished listings with classification, kept 14 days |
-| `market_daily` | cold | one row per realm/faction/item/day: OHLC of market value, min buyout, median, supply, sold / unknown units |
+| `market_daily` | cold | one row per realm/faction/item/day: OHLC of market value, min buyout, median, supply, sold / unknown units; `source` is `scan` or the addon that supplied price points |
+| `import_log` | bookkeeping | every price-point batch imported |
 | `scan_log` | bookkeeping | every ingested scan, its contributor and client version |
 | `contributors` | auth | hashed API keys and accept/reject counts |
 

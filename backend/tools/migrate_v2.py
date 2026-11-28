@@ -33,6 +33,7 @@ from sqlalchemy import text  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from ahoracle.db import default_db_url, make_engine  # noqa: E402
+from ahoracle.schema import ensure_schema  # noqa: E402
 from ahoracle.models import (  # noqa: E402
     Base, DimItem, LiveAuctionBook, MarketDaily, ScanLog,
 )
@@ -58,7 +59,7 @@ def main() -> int:
 
     src = make_engine(args.source)
     dst = make_engine(args.dest or default_db_url())
-    Base.metadata.create_all(dst)
+    ensure_schema(dst)
     print(f"source: {src.url.render_as_string(hide_password=True)}")
     print(f"dest:   {dst.url.render_as_string(hide_password=True)}")
 

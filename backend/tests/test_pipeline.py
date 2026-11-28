@@ -127,6 +127,49 @@ def test_outliers_are_dropped_once_history_exists(session):
     assert r["dropped"] == 2 and r["listings"] == 1
 
 
+def _prices(obs, source="aux", realm="Doomhowl", faction="Horde"):
+    return {"kind": "prices", "source": source, "realm": {"region": "US", "name": realm},
+            "faction": faction,
+            "observations": [{"item_id": i, "day": d, "min_buyout": p, "quantity": q}
+                             for (i, d, p, q) in obs]}
+
+
+def test_price_points_fill_days_without_scans(session):
+    day0 = (T0 // DAY) * DAY
+    r = pipeline.ingest_prices(session, _prices([(13463, day0 - DAY, 1500, 40), (13463, day0 - 2 * DAY, 1600, None)]),
+                               now=T0)
+    assert r["written"] == 2
+    realm_id = session.scalar(select(DimRealm.realm_id))
+    bar = session.get(MarketDaily, (day0 - DAY, realm_id, "Horde", 13463))
+    assert (bar.source, bar.min_buyout, bar.market_value, bar.supply) == ("aux", 1500, None, 40)
+
+    # Re-importing is idempotent, and a cheaper observation from another addon wins.
+    pipeline.ingest_prices(session, _prices([(13463, day0 - DAY, 1400, None)], source="auctionator"), now=T0)
+    session.expire_all()
+    assert session.get(MarketDaily, (day0 - DAY, realm_id, "Horde", 13463)).min_buyout == 1400
+
+
+def test_price_points_never_override_scans(session):
+    pipeline.ingest_scan(session, make_scan(T0, [(13463, "A", 20, 2000, 4)]), now=T0)
+    day0 = (T0 // DAY) * DAY
+    r = pipeline.ingest_prices(session, _prices([(13463, day0, 100, None)]), now=T0 + 60)
+    assert r["written"] == 0 and r["kept_scan_days"] == 1
+    session.expire_all()
+    realm_id = session.scalar(select(DimRealm.realm_id))
+    assert session.get(MarketDaily, (day0, realm_id, "Horde", 13463)).min_buyout == 2000
+
+
+def test_scan_replaces_price_point_day(session):
+    day0 = (T0 // DAY) * DAY
+    pipeline.ingest_prices(session, _prices([(13463, day0, 1500, None)]), now=T0)
+    pipeline.ingest_scan(session, make_scan(T0 + 60, [(13463, "A", 20, 2000, 4)]), now=T0 + 60)
+    session.expire_all()
+    realm_id = session.scalar(select(DimRealm.realm_id))
+    bar = session.get(MarketDaily, (day0, realm_id, "Horde", 13463))
+    # Becomes a scan bar; keeps the lower min buyout that was really observed earlier.
+    assert (bar.source, bar.market_value, bar.min_buyout, bar.scan_count) == ("scan", 2000, 1500, 1)
+
+
 def test_old_raw_events_are_pruned(session):
     pipeline.ingest_scan(session, make_scan(T0, [(1, "A", 1, 10, 4)]), now=T0)
     pipeline.ingest_scan(session, make_scan(T0 + 60, []), now=T0 + 60)

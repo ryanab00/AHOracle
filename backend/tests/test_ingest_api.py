@@ -59,6 +59,30 @@ def test_ingest_rejects_bad_scans():
                       headers={"X-API-Key": key}).status_code == 422
 
 
+def test_ingest_price_points():
+    with TestClient(app) as c:
+        key = _key("prices")
+        day = int(time.time()) // 86400 * 86400 - 3 * 86400
+        body = {"prices": [{
+            "source": "auctionator", "realm": {"region": "US", "name": "Thunderfury"},
+            "faction": "Alliance",
+            "observations": [{"item_id": 2447, "day": day + 123, "min_buyout": 50, "quantity": 9},
+                             {"item_id": 2447, "day": 1_000_000_000, "min_buyout": 50}],  # too old
+        }]}
+        r = c.post("/v1/ingest", json=body, headers={"X-API-Key": key})
+        assert r.status_code == 200, r.text
+        [res] = r.json()["results"]
+        assert res["status"] == "accepted" and res["written"] == 1 and res["first_day"] == day
+
+        h = c.get("/items/2447/history", params={"region": "US", "realm": "thunderfury"}).json()
+        [point] = h["history"]
+        assert point["AlliancePrice"] == 50 and point["AllianceSource"] == "auctionator"
+
+        assert c.post("/v1/ingest", json={}, headers={"X-API-Key": key}).status_code == 422
+        bad = {"prices": [{**body["prices"][0], "source": "Bad Source!"}]}
+        assert c.post("/v1/ingest", json=bad, headers={"X-API-Key": key}).status_code == 422
+
+
 def test_unknown_realm_404():
     with TestClient(app) as c:
         assert c.get("/auctions", params={"realm": "no-such-realm"}).status_code == 404

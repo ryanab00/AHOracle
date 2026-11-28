@@ -6,14 +6,15 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import make_engine
-from ..models import Base, DimRealm, ScanLog
+from ..models import DimRealm, ScanLog
+from ..schema import ensure_schema
 from ..realms import find_realm
 
 engine = make_engine()
 
 
 def init_db() -> None:
-    Base.metadata.create_all(engine)
+    ensure_schema(engine)
 
 
 def get_db():

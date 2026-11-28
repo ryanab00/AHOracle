@@ -90,11 +90,7 @@ local function Defaults()
     return {
         version = 2,
         scans = {},   -- ["<realm>|<faction>"] = scan
-        fragments = {
-            Alliance = { listings = {}, last_updated = 0 },
-            Horde    = { listings = {}, last_updated = 0 },
-            Neutral  = { listings = {}, last_updated = 0 },
-        },
+        fragments = {},  -- ["<realm>|<faction>"] = { realm, region, listings, last_updated }
         settings = {
             passiveScan         = true,
             autoOpen            = true,
@@ -118,20 +114,13 @@ function A:InitDB()
     -- v1 -> v2: scans were keyed by faction with no realm. Drop them; the
     -- server already has anything that was uploaded, and they can't be
     -- attributed to a realm reliably.
-    if (AHOracleDB.version or 1) < 2 then
-        for _, k in ipairs({"Alliance","Horde","Neutral"}) do AHOracleDB.scans[k] = nil end
-        AHOracleDB.version = 2
-    end
-
     if type(AHOracleDB.fragments) ~= "table" then AHOracleDB.fragments = d.fragments end
-    for _, k in ipairs({"Alliance","Horde","Neutral"}) do
-        local f = AHOracleDB.fragments[k]
-        if type(f) ~= "table" then
-            AHOracleDB.fragments[k] = { listings = {}, last_updated = 0 }
-        else
-            f.listings     = f.listings or {}
-            f.last_updated = f.last_updated or 0
+    if (AHOracleDB.version or 1) < 2 then
+        for _, k in ipairs({"Alliance","Horde","Neutral"}) do
+            AHOracleDB.scans[k] = nil
+            AHOracleDB.fragments[k] = nil
         end
+        AHOracleDB.version = 2
     end
 
     if type(AHOracleDB.settings) ~= "table" then AHOracleDB.settings = d.settings end
@@ -148,8 +137,17 @@ function A:InitDB()
 end
 
 function A:GetScan(faction)     return self.db and self.db.scans[self:ScanKey(faction)] end
-function A:GetFragments(faction)
-    return self.db and self.db.fragments[faction] or { listings = {}, last_updated = 0 }
+-- Fragment bucket for this realm+faction, created on first use when `create`.
+function A:GetFragments(faction, create)
+    if not self.db then return { listings = {}, last_updated = 0 } end
+    local key = self:ScanKey(faction)
+    local bucket = self.db.fragments[key]
+    if not bucket and create then
+        bucket = { realm = self:RealmName(), region = self:RegionCode(), faction = tostring(faction),
+                   listings = {}, last_updated = 0 }
+        self.db.fragments[key] = bucket
+    end
+    return bucket or { listings = {}, last_updated = 0 }
 end
 
 function A:HoursSince(ts)
@@ -509,7 +507,8 @@ function A:_FinishScan()
         zone           = tostring(scan.zone),
         listings       = scan.listings,
     }
-    self.db.fragments[faction] = { listings = {}, last_updated = 0 }
+    -- A full scan supersedes this realm+faction's fragments.
+    self.db.fragments[self:ScanKey(faction)] = nil
 
     self.db.diagnostics.lastFaction    = tostring(faction)
     self.db.diagnostics.lastFullScanAt = time()
@@ -546,7 +545,7 @@ function A:CaptureFragment()
 
     lastSweep = GetTime()
 
-    local bucket = self.db.fragments[faction]
+    local bucket = self:GetFragments(faction, true)
     local listings = bucket.listings
     local now = time()
     local added = 0
@@ -745,9 +744,7 @@ function A:CreateUI()
     clearBtn:SetText("Clear All Data")
     clearBtn:SetScript("OnClick", function()
         AHOracleDB.scans = {}
-        for _, k in ipairs({"Alliance","Horde","Neutral"}) do
-            AHOracleDB.fragments[k] = { listings = {}, last_updated = 0 }
-        end
+        AHOracleDB.fragments = {}
         AHOracleDB.diagnostics.lastFullScanAt  = 0
         AHOracleDB.diagnostics.lastFragmentAt  = 0
         AHOracleDB.diagnostics.lastFaction     = nil

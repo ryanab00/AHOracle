@@ -402,8 +402,10 @@ def item_history(
         t = h.day * 1000
         b = time_map.setdefault(t, {"time": t})
         f = h.faction
-        b[f"{f}Price"] = h.market_value
+        # Days filled from other addons' price points only know the min buyout.
+        b[f"{f}Price"] = h.market_value if h.market_value is not None else h.min_buyout
         b[f"{f}MinBuyout"] = h.min_buyout
+        b[f"{f}Source"] = h.source or "scan"
         b[f"{f}Supply"] = h.supply
         b[f"{f}Sold"] = h.sold_units
         b[f"{f}Unknown"] = h.unknown_units

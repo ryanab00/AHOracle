@@ -25,7 +25,7 @@ from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
 from .models import (
-    AuctionEventLog, DimItem, LiveAuctionBook, MarketDaily, ScanLog,
+    AuctionEventLog, DimItem, ImportLog, LiveAuctionBook, MarketDaily, ScanLog,
 )
 from .realms import derive_flavor, get_or_create_realm
 
@@ -250,6 +250,7 @@ def merge_daily(session: Session, realm_id: int, faction: str, scan_ts: int,
         b.item_id: b for b in session.scalars(
             select(MarketDaily).where(MarketDaily.day == day, MarketDaily.realm_id == realm_id,
                                       MarketDaily.faction == faction)
+            .execution_options(populate_existing=True)
         )
     }
 
@@ -258,13 +259,23 @@ def merge_daily(session: Session, realm_id: int, faction: str, scan_ts: int,
         st = stats.get(item_id)
         sl = sales.get(item_id, {"sold_units": 0, "sold_value": 0, "unknown_units": 0})
         old = existing.get(item_id)
-        row = {"day": day, "realm_id": realm_id, "faction": faction, "item_id": item_id}
+        row = {"day": day, "realm_id": realm_id, "faction": faction, "item_id": item_id,
+               "source": "scan"}
+
+        if old is not None and (old.source or "scan") != "scan":
+            # A day previously filled from price points: the scan replaces it,
+            # keeping the lower min buyout since both were really observed.
+            prior_min = old.min_buyout
+            old = None
+        else:
+            prior_min = None
 
         if old is None:
             mv = st["market_value"] if st else None
             row.update(
                 open_price=mv, high_price=mv, low_price=mv, close_price=mv, market_value=mv,
-                min_buyout=st["min_buyout"] if st else None,
+                min_buyout=min((x for x in (st["min_buyout"] if st else None, prior_min)
+                                if x is not None), default=None),
                 median_price=st["median_price"] if st else None,
                 supply=st["supply"] if st else 0,
                 listings=st["listings"] if st else 0,
@@ -298,6 +309,72 @@ def merge_daily(session: Session, realm_id: int, faction: str, scan_ts: int,
 
     bulk_upsert(session, MarketDaily, rows, ["day", "realm_id", "faction", "item_id"])
     return len(rows)
+
+
+# ─── Price points (aux, Auctionator, fragments, ...) ─────────────────────
+
+def ingest_prices(session: Session, rec: dict, contributor_id: int | None = None,
+                  now: int | None = None) -> dict:
+    """Merge one PricePoints record into market_daily. Caller commits.
+
+    Only fills days that have no full-scan data: a scan-built bar is always
+    better than "the cheapest price someone saw". Repeated imports of the
+    same history are idempotent (the lowest observed price wins).
+    """
+    now = now or int(time.time())
+    realm = get_or_create_realm(session, rec["realm"]["region"], rec["realm"]["name"], "unknown")
+    faction, source = rec["faction"], rec["source"]
+    summary = {"realm": f"{realm.region}-{realm.name}", "faction": faction, "source": source}
+
+    obs = [o for o in rec["observations"] if o["day"] <= now]
+    reference = _reference_prices(session, realm.realm_id, faction, now)
+    kept, dropped = [], 0
+    for o in obs:
+        ref = reference.get(o["item_id"])
+        p = o["min_buyout"]
+        if ref and (p > ref * OUTLIER_FACTOR or p * OUTLIER_FACTOR < ref):
+            dropped += 1
+        else:
+            kept.append(o)
+
+    days = sorted({o["day"] for o in kept})
+    existing = {}
+    if days:
+        for b in session.scalars(
+            select(MarketDaily).where(MarketDaily.realm_id == realm.realm_id,
+                                      MarketDaily.faction == faction,
+                                      MarketDaily.day.in_(days))
+            .execution_options(populate_existing=True)
+        ):
+            existing[(b.day, b.item_id)] = b
+
+    rows, scan_days = [], 0
+    for o in kept:
+        old = existing.get((o["day"], o["item_id"]))
+        if old is not None and (old.source or "scan") == "scan":
+            scan_days += 1
+            continue
+        price = o["min_buyout"] if old is None or old.min_buyout is None else min(old.min_buyout, o["min_buyout"])
+        qty = max((old.supply or 0) if old else 0, o.get("quantity") or 0)
+        rows.append({
+            "day": o["day"], "realm_id": realm.realm_id, "faction": faction,
+            "item_id": o["item_id"], "source": source,
+            "open_price": None, "high_price": None, "low_price": None, "close_price": None,
+            "market_value": None, "median_price": None, "min_buyout": price,
+            "supply": qty, "listings": 0, "scan_count": 0,
+            "sold_units": 0, "sold_value": 0, "unknown_units": 0,
+        })
+    bulk_upsert(session, MarketDaily, rows, ["day", "realm_id", "faction", "item_id"])
+
+    session.add(ImportLog(
+        realm_id=realm.realm_id, faction=faction, source=source, observations=len(obs),
+        rows_written=len(rows), first_day=days[0] if days else None,
+        last_day=days[-1] if days else None, imported_at=now, contributor_id=contributor_id,
+    ))
+    session.flush()
+    return {**summary, "observations": len(obs), "written": len(rows),
+            "kept_scan_days": scan_days, "dropped": dropped,
+            "first_day": days[0] if days else None, "last_day": days[-1] if days else None}
 
 
 # ─── Entry point ─────────────────────────────────────────────────────────
@@ -361,6 +438,7 @@ def ingest_scan(session: Session, scan: dict, contributor_id: int | None = None,
     previous = list(session.scalars(
         select(LiveAuctionBook)
         .where(LiveAuctionBook.realm_id == realm.realm_id, LiveAuctionBook.faction == faction)
+        .execution_options(populate_existing=True)
     ))
     events = detect_vanished(previous, listings, scan_ts)
     bulk_insert(session, AuctionEventLog, events)

@@ -73,65 +73,63 @@ WOW_INSTALL_HINTS = [
 CLIENT_FOLDERS = ["_classic_era_", "_anniversary_", "_classic_", "_classic_ptr_"]
 
 
-def _candidates_from_hint(hint: str) -> list[Path]:
-    base = Path(os.path.expanduser(hint))
-    if not base.exists():
-        return []
-
+def _sv_dirs_under(base: Path) -> list[Path]:
+    """SavedVariables folders for every account of every Classic client under a WoW install."""
     found: list[Path] = []
-    for client in CLIENT_FOLDERS:
-        acct_root = base / client / "WTF" / "Account"
-        if not acct_root.exists():
-            continue
-        try:
-            for account in acct_root.iterdir():
-                sv = account / "SavedVariables" / SV_FILENAME
-                if sv.exists():
-                    found.append(sv)
-        except (PermissionError, OSError):
-            continue
+    for root in {base, base.parent}:  # the registry may point at a client subfolder
+        for client in CLIENT_FOLDERS:
+            acct_root = root / client / "WTF" / "Account"
+            try:
+                for account in acct_root.iterdir():
+                    sv = account / "SavedVariables"
+                    if sv.is_dir():
+                        found.append(sv)
+            except (PermissionError, OSError):
+                continue
     return found
 
 
-def _candidates_from_registry() -> list[Path]:
-    if sys.platform != "win32":
-        return []
-    try:
-        import winreg
-    except ImportError:
-        return []
-
-    found: list[Path] = []
-    keys = [
-        (winreg.HKEY_LOCAL_MACHINE,
-         r"SOFTWARE\WOW6432Node\Blizzard Entertainment\World of Warcraft"),
-        (winreg.HKEY_LOCAL_MACHINE,
-         r"SOFTWARE\Blizzard Entertainment\World of Warcraft"),
-    ]
-    for hive, path in keys:
+def _install_roots() -> list[Path]:
+    roots = [Path(os.path.expanduser(h)) for h in WOW_INSTALL_HINTS]
+    if sys.platform == "win32":
         try:
-            with winreg.OpenKey(hive, path) as key:
-                value, _ = winreg.QueryValueEx(key, "InstallPath")
-                if value:
-                    found.extend(_candidates_from_hint(value))
-        except (FileNotFoundError, OSError):
-            continue
-    return found
+            import winreg
+            for path in (r"SOFTWARE\WOW6432Node\Blizzard Entertainment\World of Warcraft",
+                         r"SOFTWARE\Blizzard Entertainment\World of Warcraft"):
+                try:
+                    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
+                        value, _ = winreg.QueryValueEx(key, "InstallPath")
+                        if value:
+                            roots.append(Path(value))
+                except OSError:
+                    continue
+        except ImportError:
+            pass
+    return [r for r in roots if r.exists()]
+
+
+def find_sv_dirs() -> list[Path]:
+    """Every Classic SavedVariables folder on this machine."""
+    unique: dict[str, Path] = {}
+    for root in _install_roots():
+        for d in _sv_dirs_under(root):
+            unique.setdefault(str(d.resolve()).lower(), d)
+    return sorted(unique.values())
+
+
+def find_addon_files(sv_dirs: list[Path] | None = None) -> list[Path]:
+    """Every SavedVariables file any supported AH addon wrote (see ahoracle.sources)."""
+    from .sources import supported_files
+    files: list[Path] = []
+    for d in sv_dirs if sv_dirs is not None else find_sv_dirs():
+        files.extend(supported_files(Path(d)))
+    return files
 
 
 def find_sv_file() -> Path | None:
-    """Return the most recently modified AHOracle.lua, or None."""
-    found: list[Path] = []
-    for hint in WOW_INSTALL_HINTS:
-        found.extend(_candidates_from_hint(hint))
-    found.extend(_candidates_from_registry())
-
-    if not found:
-        return None
-
-    # Dedupe by resolved path, pick most recently modified
-    unique = {str(p.resolve()): p for p in found}
-    return max(unique.values(), key=lambda p: p.stat().st_mtime)
+    """The most recently modified AHOracle.lua, or None."""
+    found = [d / SV_FILENAME for d in find_sv_dirs() if (d / SV_FILENAME).exists()]
+    return max(found, key=lambda p: p.stat().st_mtime) if found else None
 
 
 def is_valid_sv_file(path) -> bool:
