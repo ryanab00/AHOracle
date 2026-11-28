@@ -50,6 +50,7 @@ async function loadScanTimes() {
 }
 
 onMounted(async () => {
+  factionStore.load()       // before pages render, so they fetch the remembered faction
   await realmStore.load()
   loadScanTimes()
 })

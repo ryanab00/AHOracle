@@ -179,6 +179,15 @@ def movers(session: Session, realm_id: int, faction: str, window: int = 30,
 # ─── Indices ─────────────────────────────────────────────────────────────
 
 def index_series(session: Session, realm_id: int, faction: str, key: str, days: int = 90) -> dict:
+    """One of the built-in indices (baskets.INDICES)."""
+    b = INDICES[key]
+    return basket_index(session, realm_id, faction, b["items"], days,
+                        key=key, label=b["label"], description=b["description"])
+
+
+def basket_index(session: Session, realm_id: int, faction: str, items: dict[int, tuple[str, int]],
+                 days: int = 90, key: str = "custom", label: str = "Custom index",
+                 description: str = "") -> dict:
     """A chain-linked basket index, base 100 on its first day.
 
     Each day's change is measured only over basket items priced on both that
@@ -187,10 +196,8 @@ def index_series(session: Session, realm_id: int, faction: str, key: str, days: 
     price changes do. `cost` is the basket's gold cost that day over the items
     that were priced.
     """
-    basket = INDICES[key]
-    items = basket["items"]
     newest = newest_day(session, realm_id, faction)
-    result = {"key": key, "label": basket["label"], "description": basket["description"],
+    result = {"key": key, "label": label, "description": description,
               "points": [], "latest": None, "cost": None, "change_7d": None, "change_30d": None,
               "items": []}
     if newest is None:

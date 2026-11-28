@@ -322,6 +322,7 @@ function A:StartFullScan()
     end
 
     scan.active        = true
+    scan.mode          = "CATEGORY"
     scan.faction       = tostring(faction)
     scan.zone          = tostring(self:CurrentZone())
     scan.categoryIndex = 1
@@ -397,8 +398,149 @@ function A:SelectCategory(index)
     end)
 end
 
+-- =========================================================================
+-- Fast scan: one "get all" query returns the whole AH in a single batch.
+-- The client allows it about once every 15 minutes (CanSendAuctionQuery's
+-- second return). Rows are read in chunks across frames so the game doesn't
+-- stall, and rows whose item info isn't cached yet get one retry pass.
+-- =========================================================================
+local DUMP_CHUNK = 250      -- rows read per frame
+local DUMP_RETRY_DELAY = 1  -- seconds before re-reading rows that weren't ready
+
+function A:CanFastScan()
+    local _, canQueryAll = CanSendAuctionQuery()
+    return canQueryAll and true or false
+end
+
+-- The default Browse tab also listens for AUCTION_ITEM_LIST_UPDATE; a full dump
+-- would make it render tens of thousands of rows, so mute it during the scan.
+local function MuteBrowseFrame(mute)
+    if not AuctionFrameBrowse then return end
+    if mute then
+        AuctionFrameBrowse:UnregisterEvent("AUCTION_ITEM_LIST_UPDATE")
+    else
+        AuctionFrameBrowse:RegisterEvent("AUCTION_ITEM_LIST_UPDATE")
+    end
+end
+
+-- Scan button / "/aho scan": fast scan when allowed, otherwise category scan.
+function A:StartScan()
+    if self:CanFastScan() then
+        self:StartFastScan()
+    else
+        self:Print("Full-AH query is on its 15-minute cooldown; scanning by category instead.")
+        self:StartFullScan()
+    end
+end
+
+function A:StartFastScan()
+    if scan.active then
+        self:Print("A scan is already running.")
+        return
+    end
+    local faction = self:DetectFaction()
+    if not faction then
+        self:Print("|cffff5555Could not detect faction.|r Open the AH in a known city.")
+        return
+    end
+    if not self:CanFastScan() then
+        self:Print("Full-AH query isn't available yet (about once per 15 minutes).")
+        return
+    end
+
+    scan.active        = true
+    scan.mode          = "ALL"
+    scan.faction       = tostring(faction)
+    scan.zone          = tostring(self:CurrentZone())
+    scan.listings      = {}
+    scan.seen          = {}
+    scan.retry         = {}
+    scan.retried       = false
+    scan.waitingInitial = true
+    scan.startTime     = time()
+    scan.categories    = {}
+
+    self.state      = self.STATE.SCANNING
+    self.progress   = 0
+    self.scanMode   = "FULL"
+    self.scanDetail = "Requesting the whole auction house…"
+    self:UpdateUI()
+
+    MuteBrowseFrame(true)
+    QueryAuctionItems("", nil, nil, 0, nil, nil, true, false, nil)
+
+    C_Timer.After(60, function()
+        if scan.active and scan.mode == "ALL" and scan.waitingInitial then
+            MuteBrowseFrame(false)
+            scan.active = false
+            scan.mode = nil
+            self.state = self.STATE.IDLE
+            self:Print("|cffff5555The full-AH query didn't answer in 60s.|r Try the category scan.")
+            self:UpdateUI()
+        end
+    end)
+end
+
+-- Read rows [from, to] of the dump; rows without item info yet go to scan.retry.
+local function ReadDumpRows(from, to, intoRetry)
+    for i = from, to do
+        local row = ReadListing(i)
+        if row then
+            table.insert(scan.listings, row)
+        elseif intoRetry then
+            local name = GetAuctionItemInfo("list", i)
+            if not name then table.insert(scan.retry, i) end
+        end
+    end
+end
+
+function A:OnFullDump()
+    if not scan.waitingInitial then return end   -- later list updates (item info arriving) are ignored
+    scan.waitingInitial = false
+    local total = GetNumAuctionItems("list") or 0
+    scan.totalFound = total
+    if total == 0 then
+        MuteBrowseFrame(false)
+        self:_FinishScan()
+        return
+    end
+
+    local index = 1
+    local function Step()
+        if not scan.active then MuteBrowseFrame(false) return end
+        local last = math.min(index + DUMP_CHUNK - 1, total)
+        ReadDumpRows(index, last, true)
+        index = last + 1
+        self.progress = math.floor(index / total * 95)
+        self.scanDetail = string.format("Reading %d / %d listings", math.min(index - 1, total), total)
+        self:UpdateUI()
+        if index <= total then
+            C_Timer.After(0, Step)
+        elseif #scan.retry > 0 and not scan.retried then
+            -- Give the client a moment to load item info, then read the stragglers once more.
+            scan.retried = true
+            local pending = scan.retry
+            scan.retry = {}
+            self.scanDetail = string.format("Loading item info for %d listings…", #pending)
+            self:UpdateUI()
+            C_Timer.After(DUMP_RETRY_DELAY, function()
+                if not scan.active then MuteBrowseFrame(false) return end
+                for _, i in ipairs(pending) do ReadDumpRows(i, i, false) end
+                MuteBrowseFrame(false)
+                self:_FinishScan()
+            end)
+        else
+            MuteBrowseFrame(false)
+            self:_FinishScan()
+        end
+    end
+    Step()
+end
+
 function A:CancelScan()
     if not scan.active then return end
+    if scan.mode == "ALL" then MuteBrowseFrame(false) end
+    scan.mode = nil
     scan.active = false
     scan.pendingPage = -1
     self.state = self.STATE.IDLE
@@ -540,6 +682,7 @@ end
 
 function A:_FinishScan()
     scan.active = false
+    scan.mode = nil
     self.progress = 100
     self.state = self.STATE.COMPLETE
     self.scanDetail = ""
@@ -733,7 +876,7 @@ function A:CreateUI()
     scanBtn:SetSize(150, 28)
     scanBtn:SetPoint("TOPLEFT", 32, -212)
     scanBtn:SetText("Scan All")
-    scanBtn:SetScript("OnClick", function() A:StartFullScan() end)
+    scanBtn:SetScript("OnClick", function() A:StartScan() end)
     f.scanBtn = scanBtn
 
     local cancelBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
@@ -1030,7 +1173,7 @@ scanEvents:RegisterEvent("AUCTION_HOUSE_CLOSED")
 scanEvents:SetScript("OnEvent", function(_, event)
     if event == "AUCTION_ITEM_LIST_UPDATE" then
         if A.scan and A.scan.active then
-            A:OnScanPage()
+            if A.scan.mode == "ALL" then A:OnFullDump() else A:OnScanPage() end
         else
             A:CaptureFragment()
         end

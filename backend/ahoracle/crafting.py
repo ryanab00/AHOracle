@@ -1,0 +1,233 @@
+"""Recipes and craft-vs-buy pricing.
+
+Recipes come from the bundled LibProfessionDB data (backend/data/professions/:
+every Classic profession, ~1,400 recipes that produce an item). Each reagent is
+priced at its cheapest source:
+
+  AH      walk the cheapest listings of the latest full scan (stacks bought whole)
+  Vendor  approximate vendor price (data/vendor_prices.json)
+  Craft   recursively, when the reagent is itself craftable (e.g. Stonescale Oil)
+
+A recipe is always priced as far as the data allows: reagents that can't be
+priced are listed in `missing` instead of zeroing the whole recipe.
+"""
+from __future__ import annotations
+
+import json
+import re
+from functools import lru_cache
+from pathlib import Path
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from . import market
+from .models import LiveAuctionBook, MarketDaily
+from .sources.luasv import _Parser
+
+DATA = Path(__file__).resolve().parent.parent / "data" / "professions"
+VENDOR_FILE = Path(__file__).resolve().parent / "data" / "vendor_prices.json"
+LEGACY_RECIPES = Path(__file__).resolve().parent / "api" / "recipes.json"
+
+AH_CUT = {"Alliance": 0.05, "Horde": 0.05, "Neutral": 0.15}
+MAX_DEPTH = 6
+
+# Raid/endgame consumables shown on the Consumables page.
+CONSUMABLE_IDS = [
+    13510, 13511, 13512, 13513, 13506,                     # flasks
+    13446, 13444, 3387, 5634, 13442, 20007, 20004, 9030,   # potions
+    13457, 13456, 13458, 13459, 13461, 13455,              # protection / stoneshield
+    13452, 13454, 9206, 13445, 3825, 9187, 9155, 21546,    # elixirs
+    20452, 13928, 13931, 18254, 21023, 13935,              # food
+    18262, 12404, 20749, 20748, 18641, 10646, 8956,        # weapon buffs, explosives
+]
+
+
+def _load_table(path: Path, loader: str) -> tuple[int, dict]:
+    data = path.read_bytes()
+    m = re.search(rb"lib:" + loader.encode() + rb"\(\s*(\d+)\s*,\s*", data)
+    if not m:
+        return 0, {}
+    return int(m.group(1)), _Parser(data, m.end()).value()
+
+
+@lru_cache(maxsize=1)
+def recipes() -> dict[int, dict]:
+    """spell_id -> {spell_id, name, profession, output_item_id, output_qty, reagents, skill}"""
+    legacy = {}
+    if LEGACY_RECIPES.exists():
+        for r in json.loads(LEGACY_RECIPES.read_text(encoding="utf-8")):
+            legacy[int(r["output_item_id"])] = int(r.get("output_quantity") or 1)
+    out = {}
+    for core in sorted((DATA / "core").glob("*.lua")):
+        skill_line, table = _load_table(core, "LoadCore")
+        if not table:
+            continue
+        names_path = DATA / "names" / core.name
+        _, names = _load_table(names_path, "LoadNames") if names_path.exists() else (0, {})
+        for spell_id, r in table.items():
+            item = r.get("craftedItemId")
+            reagents = r.get("reagents") or {}
+            if not item or not reagents:
+                continue  # enchants on gear etc. produce no tradeable item
+            out[int(spell_id)] = {
+                "spell_id": int(spell_id),
+                "name": (names.get(spell_id) or {}).get("name") or f"Recipe {spell_id}",
+                "profession": core.stem.replace("Firstaid", "First Aid"),
+                "output_item_id": int(item),
+                "output_qty": legacy.get(int(item), 1),
+                "reagents": {int(k): int(v) for k, v in reagents.items()},
+                "skill": int(r.get("requiredSkill") or 0),
+            }
+    return out
+
+
+@lru_cache(maxsize=1)
+def recipes_by_output() -> dict[int, dict]:
+    by_output = {}
+    for r in sorted(recipes().values(), key=lambda r: r["skill"]):
+        by_output.setdefault(r["output_item_id"], r)
+    return by_output
+
+
+@lru_cache(maxsize=1)
+def vendor_prices() -> dict[int, int]:
+    if not VENDOR_FILE.exists():
+        return {}
+    return {int(k): int(v["buy"]) for k, v in json.loads(VENDOR_FILE.read_text(encoding="utf-8")).items()}
+
+
+def professions() -> list[str]:
+    return sorted({r["profession"] for r in recipes().values()})
+
+
+class Book:
+    """One faction's latest order book, plus each item's recent market price."""
+
+    def __init__(self, session: Session, realm_id: int, faction: str):
+        self.faction = faction
+        self.listings: dict[int, list[tuple[int, int]]] = {}
+        for item_id, price, stack in session.execute(
+            select(LiveAuctionBook.item_id, LiveAuctionBook.unit_buyout_price, LiveAuctionBook.stack_size)
+            .where(LiveAuctionBook.realm_id == realm_id, LiveAuctionBook.faction == faction)
+            .order_by(LiveAuctionBook.item_id, LiveAuctionBook.unit_buyout_price)
+        ):
+            self.listings.setdefault(item_id, []).append((int(price), int(stack)))
+        # Latest known market value per item (used when an output isn't listed right now).
+        newest = market.newest_day(session, realm_id, faction) or 0
+        sub = (select(MarketDaily.item_id, func.max(MarketDaily.day).label("d"))
+               .where(MarketDaily.realm_id == realm_id, MarketDaily.faction == faction,
+                      MarketDaily.day >= newest - 14 * 86400)
+               .group_by(MarketDaily.item_id).subquery())
+        self.recent: dict[int, int] = {}
+        for item_id, mv, mb in session.execute(
+            select(MarketDaily.item_id, MarketDaily.market_value, MarketDaily.min_buyout)
+            .join(sub, (MarketDaily.item_id == sub.c.item_id) & (MarketDaily.day == sub.c.d))
+            .where(MarketDaily.realm_id == realm_id, MarketDaily.faction == faction)
+        ):
+            if mv or mb:
+                self.recent[item_id] = int(mv or mb)
+
+    def supply(self, item_id: int) -> int:
+        return sum(s for _, s in self.listings.get(item_id, []))
+
+    def buy(self, item_id: int, qty: int) -> int | None:
+        """Cost of the cheapest `qty` units, or None if the AH doesn't have that many.
+
+        Counts only the units needed (leftovers from a whole stack keep their value).
+        """
+        total = taken = 0
+        for price, stack in self.listings.get(item_id, []):
+            take = min(stack, qty - taken)
+            total += price * take
+            taken += take
+            if taken >= qty:
+                return total
+        return None
+
+    def ask(self, item_id: int) -> int | None:
+        rows = self.listings.get(item_id)
+        return rows[0][0] if rows else None
+
+
+def cheapest(item_id: int, qty: int, book: Book, depth: int = 0, path: frozenset = frozenset()) -> dict:
+    """Cheapest source for `qty` of an item: {source, cost, unit} or source None."""
+    options = []
+    vendor = vendor_prices().get(item_id)
+    if vendor is not None:
+        options.append({"source": "Vendor", "cost": vendor * qty})
+    ah = book.buy(item_id, qty)
+    if ah is not None:
+        options.append({"source": "AH", "cost": ah})
+    recipe = recipes_by_output().get(item_id)
+    if recipe and depth < MAX_DEPTH and item_id not in path:
+        crafts = -(-qty // recipe["output_qty"])
+        total, ok = 0, True
+        for rid, per in recipe["reagents"].items():
+            sub = cheapest(rid, per * crafts, book, depth + 1, path | {item_id})
+            if sub["source"] is None:
+                ok = False
+                break
+            total += sub["cost"]
+        if ok:
+            options.append({"source": "Craft", "cost": total})
+    if not options:
+        # Not enough on the AH right now: estimate from the current/recent price, flagged.
+        unit = book.ask(item_id) or book.recent.get(item_id)
+        if unit:
+            return {"source": "Estimate", "cost": unit * qty, "unit": unit}
+        return {"source": None, "cost": None, "unit": None}
+    best = min(options, key=lambda o: o["cost"])
+    return {**best, "unit": best["cost"] / qty}
+
+
+def price_recipe(recipe: dict, crafts: int, book: Book, names: dict[int, str]) -> dict:
+    """Craft cost (from each reagent's cheapest source) vs. selling or buying the output."""
+    reagents, cost, missing, estimated = [], 0, [], []
+    max_crafts = None
+    for rid, per in recipe["reagents"].items():
+        need = per * crafts
+        src = cheapest(rid, need, book)
+        if src["source"] is None:
+            missing.append(names.get(rid, f"Item #{rid}"))
+        else:
+            cost += src["cost"]
+            if src["source"] == "Estimate":
+                estimated.append(names.get(rid, f"Item #{rid}"))
+        # How many crafts the AH supply of this reagent allows (vendor/craftable: unlimited).
+        if src["source"] in ("AH", "Estimate"):
+            possible = book.supply(rid) // per
+            max_crafts = possible if max_crafts is None else min(max_crafts, possible)
+        reagents.append({"item_id": rid, "name": names.get(rid, f"Item #{rid}"), "qty": need,
+                         "source": src["source"], "cost": src["cost"],
+                         "unit": round(src["unit"]) if src["unit"] is not None else None,
+                         "ah_supply": book.supply(rid)})
+    units = crafts * recipe["output_qty"]
+    out_id = recipe["output_item_id"]
+    sell = book.ask(out_id) or book.recent.get(out_id)
+    cut = AH_CUT.get(book.faction, 0.05)
+    complete = not missing
+    revenue = int(sell * units * (1 - cut)) if sell else None
+    profit = revenue - cost if (revenue is not None and complete) else None
+    return {
+        "spell_id": recipe["spell_id"], "name": recipe["name"], "profession": recipe["profession"],
+        "skill": recipe["skill"], "output_item_id": out_id,
+        "output_name": names.get(out_id, recipe["name"]), "crafts": crafts, "units": units,
+        "craft_cost": cost if complete else None, "partial_cost": cost if not complete else None,
+        "unit_cost": round(cost / units) if complete else None,
+        "missing": missing, "estimated": estimated, "reagents": reagents,
+        "sell_price": sell, "sell_listed": book.ask(out_id) is not None, "output_supply": book.supply(out_id),
+        "revenue_after_cut": revenue, "profit": profit,
+        "roi": round(profit / cost * 100, 1) if (profit is not None and cost) else None,
+        "max_crafts": max_crafts,
+    }
+
+
+def price_recipes(session: Session, realm_id: int, faction: str, rs: list[dict], crafts: int = 1) -> list[dict]:
+    book = Book(session, realm_id, faction)
+    ids = {r["output_item_id"] for r in rs} | {i for r in rs for i in r["reagents"]}
+    names = market.item_names(session, ids)
+    for r in rs:  # recipe names are better than "Item #123" for outputs never seen on the AH
+        if names.get(r["output_item_id"], "").startswith("Item #"):
+            names[r["output_item_id"]] = r["name"]
+    return [price_recipe(r, crafts, book, names) for r in rs]

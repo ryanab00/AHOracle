@@ -1,0 +1,172 @@
+{
+ "159": {
+  "name": "Refreshing Spring Water",
+  "sell": 1,
+  "buy": 4
+ },
+ "1179": {
+  "name": "Ice Cold Milk",
+  "sell": 6,
+  "buy": 24
+ },
+ "2320": {
+  "name": "Coarse Thread",
+  "sell": 2,
+  "buy": 8
+ },
+ "2321": {
+  "name": "Fine Thread",
+  "sell": 25,
+  "buy": 100
+ },
+ "2324": {
+  "name": "Bleach",
+  "sell": 6,
+  "buy": 24
+ },
+ "2325": {
+  "name": "Black Dye",
+  "sell": 250,
+  "buy": 1000
+ },
+ "2604": {
+  "name": "Red Dye",
+  "sell": 12,
+  "buy": 48
+ },
+ "2605": {
+  "name": "Green Dye",
+  "sell": 25,
+  "buy": 100
+ },
+ "2678": {
+  "name": "Mild Spices",
+  "sell": 0,
+  "buy": 0
+ },
+ "2692": {
+  "name": "Hot Spices",
+  "sell": 10,
+  "buy": 40
+ },
+ "2880": {
+  "name": "Weak Flux",
+  "sell": 25,
+  "buy": 100
+ },
+ "3371": {
+  "name": "Empty Vial",
+  "sell": 1,
+  "buy": 4
+ },
+ "3372": {
+  "name": "Leaded Vial",
+  "sell": 10,
+  "buy": 40
+ },
+ "3466": {
+  "name": "Strong Flux",
+  "sell": 500,
+  "buy": 2000
+ },
+ "3713": {
+  "name": "Soothing Spices",
+  "sell": 40,
+  "buy": 160
+ },
+ "3857": {
+  "name": "Coal",
+  "sell": 125,
+  "buy": 500
+ },
+ "4289": {
+  "name": "Salt",
+  "sell": 12,
+  "buy": 48
+ },
+ "4291": {
+  "name": "Silken Thread",
+  "sell": 125,
+  "buy": 500
+ },
+ "4340": {
+  "name": "Gray Dye",
+  "sell": 87,
+  "buy": 348
+ },
+ "4341": {
+  "name": "Yellow Dye",
+  "sell": 125,
+  "buy": 500
+ },
+ "4342": {
+  "name": "Purple Dye",
+  "sell": 625,
+  "buy": 2500
+ },
+ "4399": {
+  "name": "Wooden Stock",
+  "sell": 50,
+  "buy": 200
+ },
+ "4400": {
+  "name": "Heavy Stock",
+  "sell": 500,
+  "buy": 2000
+ },
+ "4470": {
+  "name": "Simple Wood",
+  "sell": 9,
+  "buy": 36
+ },
+ "4471": {
+  "name": "Flint and Tinder",
+  "sell": 33,
+  "buy": 132
+ },
+ "6217": {
+  "name": "Copper Rod",
+  "sell": 24,
+  "buy": 96
+ },
+ "6260": {
+  "name": "Blue Dye",
+  "sell": 12,
+  "buy": 48
+ },
+ "8343": {
+  "name": "Heavy Silken Thread",
+  "sell": 500,
+  "buy": 2000
+ },
+ "8925": {
+  "name": "Crystal Vial",
+  "sell": 125,
+  "buy": 500
+ },
+ "10647": {
+  "name": "Engineer's Ink",
+  "sell": 500,
+  "buy": 2000
+ },
+ "10648": {
+  "name": "Blank Parchment",
+  "sell": 125,
+  "buy": 500
+ },
+ "14341": {
+  "name": "Rune Thread",
+  "sell": 1250,
+  "buy": 5000
+ },
+ "17020": {
+  "name": "Arcane Powder",
+  "sell": 250,
+  "buy": 1000
+ },
+ "17194": {
+  "name": "Holiday Spices",
+  "sell": 0,
+  "buy": 0
+ }
+}

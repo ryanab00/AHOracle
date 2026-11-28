@@ -2,12 +2,14 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useFactionStore } from '~/stores/faction'
 import { useWatchlistStore } from '~/stores/watchlist'
+import { basketParam, useCustomIndicesStore } from '~/stores/customIndices'
 import { ago, compact, money } from '~/utils/format'
 import Change from '~/components/Change.vue'
 import Sparkline from '~/components/Sparkline.vue'
 
 const faction = useFactionStore()
 const watchlist = useWatchlistStore()
+const custom = useCustomIndicesStore()
 
 const overview = ref(null)
 const indices = ref([])
@@ -31,7 +33,12 @@ async function load() {
       get('/v1/market/movers', { faction: f, limit: 8 }),
     ])
     overview.value = o
-    indices.value = idx
+    // Your own indices first, then the built-in ones.
+    const mine = await Promise.all(custom.list.map(async (c) => {
+      const d = await get('/v1/market/index', { items: basketParam(c), faction: f, days: 60, label: c.name })
+      return { ...d, key: c.id }
+    }).map((p) => p.catch(() => null)))
+    indices.value = [...mine.filter(Boolean), ...idx]
     movers.value = mv
   } catch (e) {
     console.error(e)
@@ -52,7 +59,7 @@ const book = computed(() => overview.value?.factions?.[faction.current] || null)
 const otherFaction = computed(() => (faction.current === 'Horde' ? 'Alliance' : 'Horde'))
 const otherBook = computed(() => overview.value?.factions?.[otherFaction.value] || null)
 
-onMounted(() => { watchlist.load(); load() })
+onMounted(() => { watchlist.load(); custom.load(); load() })
 watch(() => faction.current, load)
 watch(() => watchlist.items.join(','), loadQuotes)
 </script>

@@ -278,51 +278,33 @@ def build_tools(ctx: ToolContext) -> list:
             faction: Alliance, Horde or Neutral AH. Empty means the user's faction.
         """
         def run():
-            from ..api.routes import RECIPE_BY_OUTPUT, _item_listings_from_db, build_craft_cost
+            from .. import crafting
             f = _faction(faction or ctx.default_faction)
             n = max(1, min(int(quantity), 1000))
-            if int(item_id) not in RECIPE_BY_OUTPUT:
-                raise ToolError("No recipe on file for that item, so its craft cost can't be computed.")
-            book = _item_listings_from_db(s, realm_id, f)
-            recipe = RECIPE_BY_OUTPUT[int(item_id)]
-            per_output = max(1, int(recipe.get("output_quantity", 1)))
-            crafts = -(-n // per_output)
-            # Price the craft route explicitly (each reagent at its own cheapest
-            # source), so it can be compared with buying the finished item.
-            reagents, craft_total, craft_ok = [], 0, True
-            names = market.item_names(s, [int(k) for k in recipe["reagents"]])
-            for rid, per in recipe["reagents"].items():
-                need = int(per) * crafts
-                sub = build_craft_cost(int(rid), need, book, RECIPE_BY_OUTPUT)
-                craft_ok &= sub["complete"]
-                craft_total += sub["cost"] if sub["complete"] else 0
-                reagents.append({"item": names[int(rid)], "qty": need, "source": sub["source"],
-                                 "cost_gold": gold(sub["cost"]) if sub["complete"] else None,
-                                 "available": sub["complete"]})
-            craft = {"cost": craft_total, "complete": craft_ok}
-            buy = get_buy_cost.call({"item_id": int(item_id), "quantity": n, "faction": f})
-            ctx.calls.pop()  # internal call; keep the user-facing trace to what the model asked for
-            buy = json.loads(buy)
-            buy_cost = buy["total_cost"] if buy["fully_filled"] else None
-            craft_cost = craft["cost"] if craft["complete"] else None
-            # Compare per unit: stacks are bought whole, so the buy side may overshoot n.
-            buy_unit = buy_cost / buy["units_bought"] if buy_cost else None
-            craft_unit = craft_cost / (crafts * per_output) if craft_cost else None
+            recipe = crafting.recipes_by_output().get(int(item_id))
+            if recipe is None:
+                raise ToolError("No recipe makes that item, so its craft cost can't be computed.")
+            crafts = -(-n // recipe["output_qty"])
+            [r] = crafting.price_recipes(s, realm_id, f, [recipe], crafts)
+            buy_cost = crafting.Book(s, realm_id, f).buy(int(item_id), r["units"])
+            craft_unit = r["unit_cost"]
+            buy_unit = buy_cost / r["units"] if buy_cost is not None else None
             cheaper = None
-            if buy_unit and craft_unit:
+            if craft_unit and buy_unit:
                 cheaper = "craft" if craft_unit < buy_unit else "buy"
             return {
-                "faction": f, "item": market.item_names(s, [item_id])[int(item_id)], "quantity": n,
-                "recipe": recipe.get("name"), "profession": recipe.get("profession"),
-                "crafts": crafts, "outputs_per_craft": per_output,
-                "craft_cost_gold": gold(craft_cost), "craft_per_unit_gold": gold(craft_unit),
-                "all_reagents_available": craft["complete"], "reagents": reagents,
-                "priced_reagents_subtotal_gold": gold(craft_total) if not craft["complete"] else None,
+                "faction": f, "item": r["output_name"], "units": r["units"], "crafts": crafts,
+                "recipe": r["name"], "profession": r["profession"], "required_skill": r["skill"],
+                "craft_cost_gold": gold(r["craft_cost"]), "craft_per_unit_gold": gold(craft_unit),
+                "reagents": [{"item": x["name"], "qty": x["qty"], "source": x["source"],
+                              "cost_gold": gold(x["cost"]), "ah_supply": x["ah_supply"]} for x in r["reagents"]],
+                "unpriced_reagents": r["missing"], "estimated_reagents": r["estimated"],
                 "buy_cost_gold": gold(buy_cost), "buy_per_unit_gold": gold(buy_unit),
-                "buy_units_available": buy["units_available"],
-                "cheaper_per_unit": cheaper,
-                "note": "Each reagent is priced at its cheapest source (AH, vendor or crafting it). "
-                        "A null cost means not enough supply on the AH to price it.",
+                "buy_units_available": r["output_supply"],
+                "sell_price_gold": gold(r["sell_price"]),
+                "profit_if_sold_gold": gold(r["profit"]), "cheaper_per_unit": cheaper,
+                "note": "Reagents use their cheapest source (AH, Vendor, Craft). 'Estimate' means the AH "
+                        "lacks enough supply and the recent price was used. Profit is after the AH cut.",
             }
         return traced("get_craft_cost", {"item_id": item_id, "quantity": quantity, "faction": faction}, run)
 

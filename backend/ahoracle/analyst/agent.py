@@ -19,6 +19,7 @@ from ..models import DimRealm
 from .tools import ToolContext, build_tools
 
 MODEL = os.getenv("AHORACLE_ANALYST_MODEL", "claude-opus-5-5")
+FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1"}
 MAX_ITERATIONS = 10          # model turns per question
 MAX_TOKENS = 16000
 MAX_HISTORY_TURNS = 10
@@ -100,9 +101,9 @@ def ask(question: str, session: Session, realm: DimRealm, faction: str,
         messages=messages,
         output_config={"effort": "medium"},
         cache_control={"type": "ephemeral"},
-        # Refusals on this model are re-run on a fallback model server-side.
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
+        # Server-side refusal fallbacks exist only for some models (not Haiku).
+        **({"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
+           if MODEL in FALLBACK_MODELS else {}),
     )
 
     usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0,
