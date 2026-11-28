@@ -1,27 +1,38 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from .deps import init_db
+from .ingest import router as ingest_router
 from .routes import router
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    init_db()  # create any missing tables (no-op when they exist)
+    yield
+
 
 app = FastAPI(
     title="AHOracle API",
-    description="Read-only access to crowdsourced WoW Classic Era AH data",
-    version="0.1.0",
+    description="Crowdsourced WoW Classic auction house data, per realm and faction.",
+    version="0.2.0",
+    lifespan=lifespan,
 )
 
-# Dev-only CORS. Wildcard + allow_credentials is technically invalid per the
-# CORS spec (browsers reject "Access-Control-Allow-Origin: *" when credentials
-# are sent). It works here because the frontend uses plain fetch() with no
-# cookies — but if you ever add auth, switch to an explicit origin list.
+# Public, read-only data plus key-authenticated ingest (no cookies), so a
+# wildcard origin without credentials is fine.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
     allow_credentials=False,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
 
 app.include_router(router)
+app.include_router(ingest_router)
 
 
 @app.get("/")

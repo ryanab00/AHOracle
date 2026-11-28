@@ -22,7 +22,11 @@ SV_FILENAME = "AHOracle.lua"
 
 DEFAULTS = {
     "sv_file":        None,
-    "db_url":         "sqlite:///ahoracle.db",
+    "db_url":         None,   # None = ahoracle.db.default_db_url() (local SQLite)
+    "api_url":        None,   # set with api_key to upload instead of writing locally
+    "api_key":        None,
+    "region":         None,   # default realm for files from addon < 1.4
+    "realm":          None,
     "poll_seconds":   2,
     "stable_seconds": 3,
 }
@@ -66,7 +70,7 @@ WOW_INSTALL_HINTS = [
     "~/Games/World of Warcraft",
 ]
 
-CLIENT_FOLDERS = ["_classic_era_", "_classic_", "_retail_", "_ptr_"]
+CLIENT_FOLDERS = ["_classic_era_", "_anniversary_", "_classic_", "_classic_ptr_"]
 
 
 def _candidates_from_hint(hint: str) -> list[Path]:

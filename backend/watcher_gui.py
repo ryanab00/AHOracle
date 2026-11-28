@@ -5,13 +5,12 @@ import queue
 import time
 from pathlib import Path
 from datetime import datetime
-import json
 
-from ahoracle import parse, pipeline
-from ahoracle.db import make_engine
-from sqlalchemy.orm import Session
+from ahoracle.config import load as load_config, save as save_config
+from ahoracle.db import default_db_url
+from ahoracle.uploader import format_result, process_file
 
-VERSION = "0.3.2"
+VERSION = "0.4.0"
 BG        = "#1e1e2e"
 BG_PANEL  = "#282a36"
 BG_LOG    = "#11111b"
@@ -22,20 +21,12 @@ OK_GREEN  = "#50fa7b"
 WARN_YEL  = "#f1fa8c"
 ERR_RED   = "#ff5555"
 
-APP_DIR     = Path.home() / ".ahoracle"
-CONFIG_FILE = APP_DIR / "config.json"
-DEFAULTS = {"sv_file": None, "db_url": "sqlite:///ahoracle.db", "poll_seconds": 2, "stable_seconds": 3}
 
-def load_config() -> dict:
-    cfg = dict(DEFAULTS)
-    if CONFIG_FILE.exists():
-        try: cfg.update(json.loads(CONFIG_FILE.read_text()))
-        except Exception: pass
-    return cfg
-
-def save_config(cfg: dict) -> None:
-    APP_DIR.mkdir(parents=True, exist_ok=True)
-    CONFIG_FILE.write_text(json.dumps(cfg, indent=2))
+def _target(cfg: dict) -> str:
+    """Where scans go: the API in upload mode, else the local database."""
+    if cfg.get("api_url") and cfg.get("api_key"):
+        return cfg["api_url"]
+    return cfg.get("db_url") or default_db_url()
 
 class WatcherApp:
     def __init__(self, root: tk.Tk):
@@ -78,7 +69,7 @@ class WatcherApp:
         row2 = tk.Frame(panel, bg=BG_PANEL)
         row2.pack(fill="x", pady=5)
         tk.Label(row2, text="Database", width=10, anchor="w", bg=BG_PANEL, fg=FG_DIM).pack(side="left")
-        self.lbl_db = tk.Label(row2, text=self.cfg.get("db_url", "sqlite:///ahoracle.db"), bg=BG_PANEL, fg=FG)
+        self.lbl_db = tk.Label(row2, text=_target(self.cfg), bg=BG_PANEL, fg=FG)
         self.lbl_db.pack(side="left", padx=10)
         tk.Button(row2, text="Change...", command=self._on_change_db, bg=BG_PANEL, fg=ACCENT, relief="flat").pack(side="right")
 
@@ -136,7 +127,7 @@ class WatcherApp:
         if url:
             self.cfg["db_url"] = url
             save_config(self.cfg)
-            self.lbl_db.config(text=url)
+            self.lbl_db.config(text=_target(self.cfg))
 
     def _on_ingest_now(self):
         if self.is_ingesting:
@@ -149,7 +140,7 @@ class WatcherApp:
         self.is_ingesting = True
         self.btn_ingest.config(state="disabled")
         self.queue.put(("log", "Manual ingest requested."))
-        threading.Thread(target=self._ingest_once, args=(Path(self.cfg["sv_file"]), self.cfg.get("db_url", "sqlite:///ahoracle.db")), daemon=True).start()
+        threading.Thread(target=self._ingest_once, args=(Path(self.cfg["sv_file"]),), daemon=True).start()
 
     def _start_watcher(self):
         if self.watch_thread and self.watch_thread.is_alive(): return
@@ -178,40 +169,23 @@ class WatcherApp:
                     if not self.is_ingesting:
                         self.queue.put(("log", "File change detected. Starting auto-ingest..."))
                         self.is_ingesting = True
-                        self._ingest_once(sv_path, self.cfg.get("db_url", "sqlite:///ahoracle.db"))
+                        self._ingest_once(sv_path)
                     pending_since = None
             except Exception:
                 pass
             time.sleep(2)
 
-    def _ingest_once(self, sv_path: Path, db_url: str):
+    def _ingest_once(self, sv_path: Path):
         self.queue.put(("status", ("Ingesting...", WARN_YEL)))
         try:
-            self.queue.put(("log", "Parsing SavedVariables..."))
-            db = parse.parse_saved_variables(sv_path)
-            
-            self.queue.put(("log", "Connecting to database..."))
-            engine = make_engine(db_url)
-            
-            with Session(engine) as session:
-                for item in parse.extract_scans(db):
-                    # The parser might yield a tuple (faction, scan_dict) or just scan_dict
-                    if isinstance(item, tuple):
-                        faction, scan = item
-                    else:
-                        scan = item
-                        faction = scan.get('faction', 'Unknown')
+            self.queue.put(("log", f"Processing {sv_path.name} -> {_target(self.cfg)}"))
+            mode, results = process_file(sv_path, self.cfg)
+            if not results:
+                self.queue.put(("log", "No scans in file."))
+            for r in results:
+                kind = "log_ok" if r.get("status") == "accepted" else "log"
+                self.queue.put((kind, f"[{mode}] {format_result(r)}"))
 
-                    self.queue.put(("log", f"Uploading {faction} to cloud..."))
-                    
-                    # Ensure the pipeline gets the dictionary
-                    r = pipeline.ingest_scan(session, scan)
-                    
-                    if r.get("skipped"):
-                        self.queue.put(("log", f"{faction}: Skipped (already exists)"))
-                    else:
-                        self.queue.put(("log_ok", f"{faction}: {r['listings']} listings | {r['vanished']} vanished"))
-            
             self.queue.put(("status", ("Watching", OK_GREEN)))
             self.queue.put(("log_ok", "✅ Ingest complete."))
             

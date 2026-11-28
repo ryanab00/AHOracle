@@ -12,7 +12,7 @@ const sortDesc = ref(true)
 const loadData = async () => {
   loading.value = true
   try {
-    const url = `${apiBase()}/arbitrage?direction=${direction.value}`
+    const url = apiUrl("/arbitrage", { direction: direction.value })
     const data = await toolStore.fetchWithCache(url, true)
     // Ensure we always set an array
     opportunities.value = Array.isArray(data) ? data : []

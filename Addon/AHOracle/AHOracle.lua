@@ -4,7 +4,7 @@ local A = _G.AHOracle or {}
 _G.AHOracle = A
 
 A.name    = "AHOracle"
-A.version = "1.3.0"
+A.version = "1.4.0"
 
 A.STATE = { IDLE = 0, SCANNING = 1, COMPLETE = 2 }
 
@@ -34,6 +34,46 @@ function A:DetectFaction()
     return nil
 end
 
+-- -------------------------------------------------------------------------
+-- Realm / client identity (recorded on every scan so uploads can be
+-- attributed to the right realm and game flavor)
+-- -------------------------------------------------------------------------
+local REGION_NAMES = { [1] = "US", [2] = "KR", [3] = "EU", [4] = "TW", [5] = "CN" }
+
+function A:RealmName()
+    return tostring(GetRealmName() or "Unknown")
+end
+
+function A:RegionCode()
+    if GetCurrentRegion then
+        local ok, id = pcall(GetCurrentRegion)
+        if ok and REGION_NAMES[id] then return REGION_NAMES[id] end
+    end
+    local portal = GetCVar and GetCVar("portal")
+    if portal and portal ~= "" then return string.upper(portal) end
+    return "??"
+end
+
+function A:ClientInfo()
+    local _, _, _, interface = GetBuildInfo()
+    local season = 0
+    if C_Seasons and C_Seasons.GetActiveSeason then
+        local ok, s = pcall(C_Seasons.GetActiveSeason)
+        if ok and s then season = s end
+    end
+    local hardcore = false
+    if C_GameRules and C_GameRules.IsHardcoreActive then
+        local ok, hc = pcall(C_GameRules.IsHardcoreActive)
+        hardcore = ok and hc and true or false
+    end
+    return tonumber(interface) or 0, season, hardcore
+end
+
+-- Saved scans are keyed "<realm>|<faction>" so one account can scan many realms.
+function A:ScanKey(faction)
+    return self:RealmName() .. "|" .. tostring(faction)
+end
+
 function A:CurrentZone()
     local z = tostring(GetRealZoneText() or "?")
     local s = GetSubZoneText()
@@ -48,8 +88,8 @@ A.Print = Print
 
 local function Defaults()
     return {
-        version = 1,
-        scans = { Alliance = nil, Horde = nil, Neutral = nil },
+        version = 2,
+        scans = {},   -- ["<realm>|<faction>"] = scan
         fragments = {
             Alliance = { listings = {}, last_updated = 0 },
             Horde    = { listings = {}, last_updated = 0 },
@@ -73,9 +113,15 @@ end
 function A:InitDB()
     if type(AHOracleDB) ~= "table" then AHOracleDB = Defaults() end
     local d = Defaults()
-    AHOracleDB.version = AHOracleDB.version or 1
-
     if type(AHOracleDB.scans) ~= "table" then AHOracleDB.scans = d.scans end
+
+    -- v1 -> v2: scans were keyed by faction with no realm. Drop them; the
+    -- server already has anything that was uploaded, and they can't be
+    -- attributed to a realm reliably.
+    if (AHOracleDB.version or 1) < 2 then
+        for _, k in ipairs({"Alliance","Horde","Neutral"}) do AHOracleDB.scans[k] = nil end
+        AHOracleDB.version = 2
+    end
 
     if type(AHOracleDB.fragments) ~= "table" then AHOracleDB.fragments = d.fragments end
     for _, k in ipairs({"Alliance","Horde","Neutral"}) do
@@ -101,7 +147,7 @@ function A:InitDB()
     self.db = AHOracleDB
 end
 
-function A:GetScan(faction)     return self.db and self.db.scans[faction] end
+function A:GetScan(faction)     return self.db and self.db.scans[self:ScanKey(faction)] end
 function A:GetFragments(faction)
     return self.db and self.db.fragments[faction] or { listings = {}, last_updated = 0 }
 end
@@ -141,8 +187,6 @@ local scan = {
 }
 A.scan = scan
 
-local DURATION_HOURS = { [1]=24, [2]=8, [3]=2, [4]=2, [5]=2 }
-
 local function ReadListing(i)
     local name, _, count, _, _, _, _, _, _, buyoutPrice, _, _, _, owner = GetAuctionItemInfo("list", i)
     
@@ -155,7 +199,10 @@ local function ReadListing(i)
     local itemID = tonumber(link:match("item:(%d+)"))
     if not itemID then return nil end
 
-    local durCode = GetAuctionItemTimeLeft("list", i) or 0
+    -- Raw time-left bucket: 1 = <30m, 2 = 30m-2h, 3 = 2h-12h, 4 = >12h.
+    -- Stored as-is; the server turns it into hour bounds.
+    local timeLeft = GetAuctionItemTimeLeft("list", i) or 0
+    if timeLeft < 1 or timeLeft > 4 then timeLeft = 0 end
 
     return {
         item_id           = itemID,
@@ -163,7 +210,7 @@ local function ReadListing(i)
         seller            = tostring(owner or "Unknown"),
         stack_size        = count,
         unit_buyout_price = math.floor(buyoutPrice / count),
-        duration_hours    = DURATION_HOURS[durCode] or 0,
+        time_left         = timeLeft,
     }
 end
 
@@ -449,9 +496,16 @@ function A:_FinishScan()
 
     local faction = scan.faction
 
-    self.db.scans[faction] = {
+    local interface, season, hardcore = self:ClientInfo()
+    self.db.scans[self:ScanKey(faction)] = {
         scan_timestamp = time(),
         faction        = tostring(faction),
+        realm          = self:RealmName(),
+        region         = self:RegionCode(),
+        interface      = interface,
+        season         = season,
+        hardcore       = hardcore,
+        addon_version  = self.version,
         zone           = tostring(scan.zone),
         listings       = scan.listings,
     }
@@ -690,8 +744,8 @@ function A:CreateUI()
     clearBtn:SetPoint("BOTTOMLEFT", 24, 16)
     clearBtn:SetText("Clear All Data")
     clearBtn:SetScript("OnClick", function()
+        AHOracleDB.scans = {}
         for _, k in ipairs({"Alliance","Horde","Neutral"}) do
-            AHOracleDB.scans[k]     = nil
             AHOracleDB.fragments[k] = { listings = {}, last_updated = 0 }
         end
         AHOracleDB.diagnostics.lastFullScanAt  = 0
@@ -746,7 +800,8 @@ function A:UpdateUI()
         f.scanDetailText:SetText("")
         if faction then
             local hrs = self:HoursSince(self.db.diagnostics.lastFullScanAt)
-            if not self.db.scans[faction] or not self.db.scans[faction].scan_timestamp then
+            local current = self:GetScan(faction)
+            if not current or not current.scan_timestamp then
                 f.statusText:SetText("|cffffcc55No full scan recorded for this faction yet.|r")
             elseif hrs and hrs >= (self.db.settings.staleHours or 24) then
                 f.statusText:SetText(string.format(
@@ -783,9 +838,9 @@ function A:UpdateUI()
     f.autoOpenCheck:SetChecked(self.db.settings.autoOpen)
     f.minimapCheck:SetChecked(not self.db.settings.hideMinimapButton)
 
-    local lines = {}
+    local lines = { string.format("Realm: %s-%s", self:RegionCode(), self:RealmName()) }
     for _, k in ipairs({"Alliance","Horde","Neutral"}) do
-        local s = self.db.scans[k]
+        local s = self:GetScan(k)
         if s and s.scan_timestamp then
             local ago = self:HoursSince(s.scan_timestamp)
             table.insert(lines, string.format("%-9s: %d listings  (%s ago)",

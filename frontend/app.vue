@@ -1,10 +1,22 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useFactionStore } from '~/stores/faction'
+import { useRealmStore } from '~/stores/realm'
 import { useToolStore } from '~/stores/tool'
 
 const factionStore = useFactionStore()
+const realmStore = useRealmStore()
 const toolStore = useToolStore()
+
+const realmValue = computed({
+  get: () => realmStore.key,
+  set: (v) => {
+    const r = realmStore.realms.find((x) => `${x.region}-${x.slug}` === v)
+    if (r) realmStore.select(r.region, r.slug)
+  },
+})
+
+const flavorLabel = { era: 'Era', hardcore: 'Hardcore', sod: 'SoD', anniversary: 'Anniversary', tbc: 'TBC' }
 
 // Now holds an object like { Horde: 16999999, Alliance: 16999998 }
 const scanTimes = ref({ Horde: 0, Alliance: 0, Neutral: 0 })
@@ -17,14 +29,21 @@ const factionClass = computed(() =>
   factionStore.current === 'Horde' ? 'faction-horde' : 'faction-alliance'
 )
 
-onMounted(async () => {
+async function loadScanTimes() {
   try {
-    const res = await fetch(`${apiBase()}/last_scan`)
-    scanTimes.value = await res.json()
+    const res = await fetch(apiUrl('/last_scan'))
+    if (res.ok) scanTimes.value = await res.json()
   } catch (e) {
     console.error("Failed to fetch last scan time")
   }
+}
+
+onMounted(async () => {
+  await realmStore.load()
+  loadScanTimes()
 })
+
+watch(() => realmStore.key, loadScanTimes)
 </script>
 
 <template>
@@ -42,9 +61,22 @@ onMounted(async () => {
         </nav>
       </div>
       
-      <!-- Right Side: Scan Times & Toggle -->
+      <!-- Right Side: Realm, Scan Times & Toggle -->
       <div class="flex items-center space-x-6">
-        
+
+        <!-- Realm selector -->
+        <select
+          v-if="realmStore.realms.length"
+          v-model="realmValue"
+          aria-label="Realm"
+          class="bg-gray-900 border border-gray-600 rounded-md px-2 py-1 text-sm text-gray-200"
+        >
+          <option v-for="r in realmStore.realms" :key="`${r.region}-${r.slug}`" :value="`${r.region}-${r.slug}`">
+            {{ r.region }} · {{ r.name }}{{ flavorLabel[r.flavor] ? ` (${flavorLabel[r.flavor]})` : '' }}
+          </option>
+        </select>
+        <span v-else-if="realmStore.loaded" class="text-xs text-gray-500">No realms yet</span>
+
         <!-- Individual Faction Scan Times -->
         <div class="flex flex-col items-end text-xs font-medium space-y-0.5">
           <div class="text-gray-400">
@@ -67,6 +99,7 @@ onMounted(async () => {
       
     </header>
 
-    <NuxtPage />
+    <!-- Keyed on realm so every page reloads its data when the realm changes. -->
+    <NuxtPage v-if="realmStore.loaded" :key="realmStore.key" />
   </div>
 </template>

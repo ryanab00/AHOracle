@@ -4,18 +4,23 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
 
 from dotenv import load_dotenv
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 load_dotenv()
 
 
+# Local default: backend/ahoracle.db regardless of the working directory.
+LOCAL_DB_PATH = Path(__file__).resolve().parent.parent / "ahoracle.db"
+
+
 def default_db_url() -> str:
+    """AHORACLE_DB_URL or DATABASE_URL (hosted Postgres) or the local SQLite file."""
     return (
-        os.getenv("DATABASE_URL")
-        or os.getenv("AHORACLE_DB_URL")
-        or "sqlite:///ahoracle.db"
+        os.getenv("AHORACLE_DB_URL")
+        or os.getenv("DATABASE_URL")
+        or f"sqlite:///{LOCAL_DB_PATH.as_posix()}"
     )
 
 
@@ -46,73 +51,14 @@ def make_engine(db_url: str | None = None) -> Engine:
             pool_recycle=300,        # recycle every 5 min, well under pooler timeout
         )
 
-    # Local SQLite fallback
-    return create_engine(url)
+    # Local SQLite: WAL lets the API read while the watcher writes.
+    engine = create_engine(url, connect_args={"timeout": 30})
 
+    @event.listens_for(engine, "connect")
+    def _sqlite_pragmas(dbapi_conn, _):
+        cur = dbapi_conn.cursor()
+        cur.execute("PRAGMA journal_mode=WAL")
+        cur.execute("PRAGMA synchronous=NORMAL")
+        cur.close()
 
-# ─── Views ───────────────────────────────────────────────────────────────
-# Identical structure; `(ts / 86400) * 86400` is integer math and works
-# on both SQLite and Postgres without needing strftime/TO_CHAR.
-
-_VIEWS_SQLITE = [
-    """
-    CREATE VIEW IF NOT EXISTS v_volume_at_price AS
-    SELECT
-        item_id,
-        faction,
-        unit_price,
-        SUM(quantity) AS units_vanished,
-        COUNT(*)      AS events
-    FROM auction_event_log
-    WHERE disappearance_type = 'VANISHED'
-    GROUP BY item_id, faction, unit_price
-    """,
-    """
-    CREATE VIEW IF NOT EXISTS v_volume_at_price_daily AS
-    SELECT
-        item_id,
-        faction,
-        unit_price,
-        (detected_at / 86400) * 86400 AS day_start,
-        SUM(quantity) AS units_vanished,
-        COUNT(*)      AS events
-    FROM auction_event_log
-    WHERE disappearance_type = 'VANISHED'
-    GROUP BY item_id, faction, unit_price, day_start
-    """,
-]
-
-_VIEWS_POSTGRES = [
-    """
-    CREATE OR REPLACE VIEW v_volume_at_price AS
-    SELECT
-        item_id,
-        faction,
-        unit_price,
-        SUM(quantity) AS units_vanished,
-        COUNT(*)      AS events
-    FROM auction_event_log
-    WHERE disappearance_type = 'VANISHED'
-    GROUP BY item_id, faction, unit_price
-    """,
-    """
-    CREATE OR REPLACE VIEW v_volume_at_price_daily AS
-    SELECT
-        item_id,
-        faction,
-        unit_price,
-        (detected_at / 86400) * 86400 AS day_start,
-        SUM(quantity) AS units_vanished,
-        COUNT(*)      AS events
-    FROM auction_event_log
-    WHERE disappearance_type = 'VANISHED'
-    GROUP BY item_id, faction, unit_price, day_start
-    """,
-]
-
-
-def ensure_views(engine: Engine) -> None:
-    stmts = _VIEWS_POSTGRES if engine.dialect.name == "postgresql" else _VIEWS_SQLITE
-    with engine.begin() as conn:
-        for stmt in stmts:
-            conn.execute(text(stmt))
+    return engine

@@ -20,7 +20,7 @@ export const useItemStore = defineStore('item', {
 
       try {
         const data = await toolStore.fetchWithCache(
-          `${apiBase()}/items/${itemId}/history`, forceRefresh
+          apiUrl(`/items/${itemId}/history`), forceRefresh
         )
         this.stats = { item: data.item }
         this.history = data.history || []

@@ -1,0 +1,136 @@
+from sqlalchemy import select
+
+from ahoracle import pipeline
+from ahoracle.models import AuctionEventLog, DimRealm, LiveAuctionBook, MarketDaily
+from ahoracle.realms import derive_flavor, slugify
+from conftest import make_scan
+
+DAY = 86400
+T0 = 1_795_000_000 - (1_795_000_000 % DAY) + 3600  # 01:00 UTC on some day
+
+
+# ─── Pricing ─────────────────────────────────────────────────────────────
+
+def test_market_value_ignores_overpriced_tail():
+    rows = [(100, 20), (105, 20), (110, 20), (5000, 20), (9000, 20)]
+    assert 100 <= pipeline.market_value(rows) <= 110
+
+
+def test_market_value_single_listing():
+    assert pipeline.market_value([(4200, 1)]) == 4200
+
+
+def test_weighted_median():
+    assert pipeline.weighted_median([(1, 1), (2, 1), (100, 10)]) == 100
+
+
+# ─── Vanish classification ───────────────────────────────────────────────
+
+def test_classify_sold_when_vanished_before_possible_expiry():
+    # "Very long" (>12h left) gone after 1 hour: can't have expired.
+    assert pipeline.classify_vanish(4, 3600) == "SOLD"
+
+
+def test_classify_unknown_when_gap_too_long():
+    assert pipeline.classify_vanish(4, 20 * 3600) == "UNKNOWN"
+    assert pipeline.classify_vanish(0, 60) == "UNKNOWN"  # no time-left info
+
+
+# ─── Realms ──────────────────────────────────────────────────────────────
+
+def test_flavor_and_slug():
+    assert slugify("Mirage Raceway") == "mirage-raceway"
+    assert derive_flavor(11507, 0, False) == "era"
+    assert derive_flavor(11507, 2, False) == "sod"
+    assert derive_flavor(11507, 0, True) == "hardcore"
+    assert derive_flavor(20505, 0, False) == "tbc"
+
+
+# ─── End-to-end ingest ───────────────────────────────────────────────────
+
+def test_first_scan_builds_book_and_daily_bar(session):
+    r = pipeline.ingest_scan(session, make_scan(T0, [
+        (13463, "A", 20, 100, 4), (13463, "B", 20, 120, 4), (2447, "C", 5, 50, 3),
+    ]))
+    session.commit()
+    assert r["skipped"] is False and r["listings"] == 3 and r["vanished"] == 0
+
+    realm = session.scalar(select(DimRealm))
+    assert (realm.region, realm.slug, realm.flavor) == ("US", "doomhowl", "era")
+    assert len(session.scalars(select(LiveAuctionBook)).all()) == 3
+
+    bar = session.get(MarketDaily, ((T0 // DAY) * DAY, realm.realm_id, "Horde", 13463))
+    assert bar.min_buyout == 100 and bar.supply == 40 and bar.scan_count == 1
+
+
+def test_second_scan_detects_sold_relisted_and_duplicates(session):
+    pipeline.ingest_scan(session, make_scan(T0, [
+        (13463, "A", 20, 100, 4),
+        (13463, "A", 20, 100, 4),   # identical duplicate stack
+        (13463, "B", 20, 120, 4),   # B will undercut/repost
+        (2447, "C", 5, 50, 4),      # this stack will vanish
+    ]))
+    r = pipeline.ingest_scan(session, make_scan(T0 + 3600, [
+        (13463, "A", 20, 100, 4),   # one of the two A stacks remains
+        (13463, "B", 20, 95, 4),    # B relisted cheaper
+    ]))
+    session.commit()
+
+    kinds = sorted(e.disappearance_type for e in session.scalars(select(AuctionEventLog)))
+    # The second A stack and the C stack sold (gone within 1h of ">12h left"); B relisted.
+    assert kinds == ["RELISTED", "SOLD", "SOLD"]
+    assert r["sold"] == 2 and r["relisted"] == 1
+
+    realm_id = session.scalar(select(DimRealm.realm_id))
+    day = (T0 // DAY) * DAY
+    herb = session.get(MarketDaily, (day, realm_id, "Horde", 13463))
+    assert herb.scan_count == 2 and herb.sold_units == 20 and herb.min_buyout == 95
+    # Item 2447 sold out: bar keeps the earlier prices, records the sale, supply 0.
+    gone = session.get(MarketDaily, (day, realm_id, "Horde", 2447))
+    assert gone.sold_units == 5 and gone.supply == 0 and gone.min_buyout == 50
+
+
+def test_unknown_seller_spellings_match_across_scans(session):
+    pipeline.ingest_scan(session, make_scan(T0, [(1, "Unknown", 5, 10, 4)]))
+    r = pipeline.ingest_scan(session, make_scan(T0 + 60, [(1, "", 5, 10, 4)]))
+    assert r["vanished"] == 0
+    assert session.scalar(select(LiveAuctionBook.seller)) is None
+
+
+def test_no_relist_matching_without_seller_names(session):
+    # Fast scans have no sellers: a new 20-stack at a new price is not
+    # evidence that the old 20-stack was reposted.
+    pipeline.ingest_scan(session, make_scan(T0, [(1, "", 20, 100, 4)]))
+    r = pipeline.ingest_scan(session, make_scan(T0 + 60, [(1, "", 20, 90, 4)]))
+    assert r["relisted"] == 0 and r["sold"] == 1
+
+
+def test_duplicate_and_older_scans_are_skipped(session):
+    pipeline.ingest_scan(session, make_scan(T0 + 100, [(1, "A", 1, 10, 4)]))
+    assert pipeline.ingest_scan(session, make_scan(T0 + 100, [(1, "A", 1, 10, 4)]))["skipped"]
+    assert "older" in pipeline.ingest_scan(session, make_scan(T0, [(1, "A", 1, 10, 4)]))["skipped"]
+
+
+def test_realms_and_factions_are_isolated(session):
+    pipeline.ingest_scan(session, make_scan(T0, [(1, "A", 1, 10, 4)], realm="Doomhowl"))
+    r = pipeline.ingest_scan(session, make_scan(T0 + 60, [(1, "A", 1, 10, 4)], realm="Whitemane"))
+    r2 = pipeline.ingest_scan(session, make_scan(T0 + 60, [(1, "A", 1, 10, 4)], faction="Alliance"))
+    assert r["vanished"] == 0 and r2["vanished"] == 0
+    assert len(session.scalars(select(DimRealm)).all()) == 2
+
+
+def test_outliers_are_dropped_once_history_exists(session):
+    pipeline.ingest_scan(session, make_scan(T0, [(1, "A", 10, 1000, 4)]))
+    r = pipeline.ingest_scan(session, make_scan(T0 + 60, [
+        (1, "A", 10, 1000, 4), (1, "X", 1, 1, 4), (1, "Y", 1, 10_000_000, 4),
+    ]))
+    assert r["dropped"] == 2 and r["listings"] == 1
+
+
+def test_old_raw_events_are_pruned(session):
+    pipeline.ingest_scan(session, make_scan(T0, [(1, "A", 1, 10, 4)]), now=T0)
+    pipeline.ingest_scan(session, make_scan(T0 + 60, []), now=T0 + 60)
+    assert len(session.scalars(select(AuctionEventLog)).all()) == 1
+    later = T0 + (pipeline.RAW_EVENT_RETENTION_DAYS + 1) * DAY
+    pipeline.ingest_scan(session, make_scan(later, [(2, "B", 1, 10, 4)]), now=later)
+    assert session.scalars(select(AuctionEventLog)).all() == []

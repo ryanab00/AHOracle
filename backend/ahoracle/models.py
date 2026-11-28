@@ -1,6 +1,16 @@
-"""SQLAlchemy models for the AHOracle warehouse."""
+"""SQLAlchemy models for the AHOracle warehouse.
+
+Every fact table is keyed by (realm_id, faction, ...). `realm_id` points at
+`dim_realms`, so region / realm name / game flavor are stored once per realm
+instead of on millions of rows.
+
+Storage tiers:
+  hot   live_auction_book   current order book per realm+faction (replaced each full scan)
+  warm  auction_event_log   vanished listings, raw, kept RAW_EVENT_RETENTION_DAYS
+  cold  market_daily        one row per realm/faction/item/day, kept forever
+"""
 from sqlalchemy import (
-    BigInteger, Integer, String, Float, Index,
+    BigInteger, Boolean, Float, Index, Integer, String, UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -13,27 +23,24 @@ class Base(DeclarativeBase):
 BigIntPK = BigInteger().with_variant(Integer, "sqlite")
 
 
-# ─── Hot storage ─────────────────────────────────────────────────────────
+# ─── Dimensions ──────────────────────────────────────────────────────────
 
-class LiveAuctionBook(Base):
-    __tablename__ = "live_auction_book"
+class DimRealm(Base):
+    """One row per realm. `flavor` is derived from client info at ingest
+    (era / hardcore / sod / anniversary / ...) and can be corrected here."""
+    __tablename__ = "dim_realms"
 
-    id:                Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    scan_timestamp:    Mapped[int] = mapped_column(BigInteger, index=True)
-    faction:           Mapped[str] = mapped_column(String(10), index=True)
-    item_id:           Mapped[int] = mapped_column(Integer, index=True)
-    item_name:         Mapped[str] = mapped_column(String(100), nullable=True)
-    seller:            Mapped[str] = mapped_column(String(50), nullable=True)
-    stack_size:        Mapped[int] = mapped_column(Integer)
-    unit_buyout_price: Mapped[int] = mapped_column(Integer)
-    duration_hours:    Mapped[int] = mapped_column(Integer, nullable=True)
+    realm_id:   Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    region:     Mapped[str] = mapped_column(String(4))        # US, EU, KR, TW, CN
+    name:       Mapped[str] = mapped_column(String(64))       # as returned by GetRealmName()
+    slug:       Mapped[str] = mapped_column(String(64))       # url-safe lowercase name
+    flavor:     Mapped[str] = mapped_column(String(20))
+    first_seen: Mapped[int] = mapped_column(BigInteger)
 
     __table_args__ = (
-        Index("idx_lab_faction_item_ts", "faction", "item_id", "scan_timestamp"),
+        UniqueConstraint("region", "slug", name="uq_realm_region_slug"),
     )
 
-
-# ─── Dimension ───────────────────────────────────────────────────────────
 
 class DimItem(Base):
     __tablename__ = "dim_items"
@@ -44,86 +51,143 @@ class DimItem(Base):
     quality:        Mapped[str] = mapped_column(String(20), nullable=True)
 
 
-# ─── Cold storage: vanished listings ─────────────────────────────────────
+# ─── Contributors (crowdsourced ingest) ──────────────────────────────────
 
-class AuctionEventLog(Base):
-    __tablename__ = "auction_event_log"
+class Contributor(Base):
+    __tablename__ = "contributors"
 
-    event_id:                     Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
-    item_id:                      Mapped[int] = mapped_column(Integer, index=True)
-    faction:                      Mapped[str] = mapped_column(String(10), index=True)
-    seller:                       Mapped[str] = mapped_column(String(50), nullable=True)
-    unit_price:                   Mapped[int] = mapped_column(Integer)
-    quantity:                     Mapped[int] = mapped_column(Integer)
-    duration_hours:               Mapped[int] = mapped_column(Integer, nullable=True)
-    first_seen:                   Mapped[int] = mapped_column(BigInteger, nullable=True)
-    last_seen:                    Mapped[int] = mapped_column(BigInteger, nullable=True)
-    detected_at:                  Mapped[int] = mapped_column(BigInteger, index=True)
-    detection_resolution_seconds: Mapped[int] = mapped_column(Integer, nullable=True)
-    disappearance_type:           Mapped[str] = mapped_column(String(20), default="VANISHED")
-    confidence:                   Mapped[float] = mapped_column(Float, nullable=True)
+    contributor_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name:           Mapped[str] = mapped_column(String(64))
+    api_key_hash:   Mapped[str] = mapped_column(String(64), unique=True, index=True)  # sha256 hex
+    created_at:     Mapped[int] = mapped_column(BigInteger)
+    is_active:      Mapped[bool] = mapped_column(Boolean, default=True)
+    scans_accepted: Mapped[int] = mapped_column(Integer, default=0)
+    scans_rejected: Mapped[int] = mapped_column(Integer, default=0)
+    listings_dropped: Mapped[int] = mapped_column(Integer, default=0)  # failed outlier checks
+
+
+# ─── Hot storage ─────────────────────────────────────────────────────────
+
+class LiveAuctionBook(Base):
+    __tablename__ = "live_auction_book"
+
+    id:                Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    realm_id:          Mapped[int] = mapped_column(Integer)
+    faction:           Mapped[str] = mapped_column(String(10))
+    scan_timestamp:    Mapped[int] = mapped_column(BigInteger)
+    item_id:           Mapped[int] = mapped_column(Integer)
+    item_name:         Mapped[str] = mapped_column(String(100), nullable=True)
+    seller:            Mapped[str] = mapped_column(String(50), nullable=True)
+    stack_size:        Mapped[int] = mapped_column(Integer)
+    unit_buyout_price: Mapped[int] = mapped_column(BigInteger)
+    # Raw GetAuctionItemTimeLeft code: 1 <30m, 2 30m-2h, 3 2h-12h, 4 >12h (0 unknown)
+    time_left:         Mapped[int] = mapped_column(Integer, default=0)
 
     __table_args__ = (
-        Index("idx_ael_item_faction_ts", "item_id", "faction", "detected_at"),
+        Index("idx_lab_realm_faction_item", "realm_id", "faction", "item_id"),
     )
 
 
-# ─── Cold storage: OHLCV per hour ────────────────────────────────────────
+# ─── Warm storage: vanished listings ─────────────────────────────────────
 
-class OHLCVSession(Base):
-    __tablename__ = "ohlcv_session"
+class AuctionEventLog(Base):
+    """A listing present in the previous full scan but absent from this one.
 
-    bucket_start: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    item_id:      Mapped[int] = mapped_column(Integer, primary_key=True)
+    disappearance_type:
+      SOLD      vanished before its time-left could have run out (sold or cancelled)
+      EXPIRED   reserved for the future sold/expired classifier
+      RELISTED  same seller re-posted the same item+stack at a new price
+      UNKNOWN   gap between scans too long to tell (common with daily scans)
+    """
+    __tablename__ = "auction_event_log"
+
+    event_id:           Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
+    realm_id:           Mapped[int] = mapped_column(Integer)
+    faction:            Mapped[str] = mapped_column(String(10))
+    item_id:            Mapped[int] = mapped_column(Integer)
+    seller:             Mapped[str] = mapped_column(String(50), nullable=True)
+    unit_price:         Mapped[int] = mapped_column(BigInteger)
+    quantity:           Mapped[int] = mapped_column(Integer)
+    time_left:          Mapped[int] = mapped_column(Integer, default=0)
+    last_seen:          Mapped[int] = mapped_column(BigInteger)
+    detected_at:        Mapped[int] = mapped_column(BigInteger)
+    disappearance_type: Mapped[str] = mapped_column(String(10))
+
+    __table_args__ = (
+        Index("idx_ael_realm_faction_item_ts", "realm_id", "faction", "item_id", "detected_at"),
+        Index("idx_ael_detected", "detected_at"),
+    )
+
+
+# ─── Cold storage: daily bars ────────────────────────────────────────────
+
+class MarketDaily(Base):
+    """One bar per realm/faction/item/UTC day, merged incrementally per scan.
+
+    Price fields are per-unit copper.
+      open/high/low/close  of market_value across the day's scans
+      market_value         mean of per-scan market values (see pipeline.market_value)
+      min_buyout           lowest unit buyout seen that day
+      median_price         unit-weighted median of the latest scan
+      supply               units listed in the latest scan
+      sold_units/value     vanishes classified SOLD that day (value -> VWAP)
+      unknown_units        vanishes that may have sold or expired
+    Price fields are NULL on days an item had sales but no listings left.
+    """
+    __tablename__ = "market_daily"
+
+    day:          Mapped[int] = mapped_column(BigInteger, primary_key=True)   # epoch of 00:00 UTC
+    realm_id:     Mapped[int] = mapped_column(Integer, primary_key=True)
     faction:      Mapped[str] = mapped_column(String(10), primary_key=True)
-    open_price:   Mapped[int] = mapped_column(Integer)
-    high_price:   Mapped[int] = mapped_column(Integer)
-    low_price:    Mapped[int] = mapped_column(Integer)
-    close_price:  Mapped[int] = mapped_column(Integer)
-    median_price: Mapped[int] = mapped_column(Integer, nullable=True) # NEW
-    avg_price:    Mapped[int] = mapped_column(Integer, nullable=True) # NEW
-    volume:       Mapped[int] = mapped_column(Integer, default=0)
+    item_id:      Mapped[int] = mapped_column(Integer, primary_key=True)
 
+    open_price:   Mapped[int] = mapped_column(BigInteger, nullable=True)
+    high_price:   Mapped[int] = mapped_column(BigInteger, nullable=True)
+    low_price:    Mapped[int] = mapped_column(BigInteger, nullable=True)
+    close_price:  Mapped[int] = mapped_column(BigInteger, nullable=True)
+    market_value: Mapped[int] = mapped_column(BigInteger, nullable=True)
+    min_buyout:   Mapped[int] = mapped_column(BigInteger, nullable=True)
+    median_price: Mapped[int] = mapped_column(BigInteger, nullable=True)
+    supply:       Mapped[int] = mapped_column(Integer, default=0)
+    listings:     Mapped[int] = mapped_column(Integer, default=0)
+    scan_count:   Mapped[int] = mapped_column(Integer, default=1)
+    sold_units:   Mapped[int] = mapped_column(Integer, default=0)
+    sold_value:   Mapped[int] = mapped_column(BigInteger, default=0)  # sum(price*qty), for VWAP
+    unknown_units: Mapped[int] = mapped_column(Integer, default=0)    # vanished, sold-or-expired
 
-class VolumeSummaryDaily(Base):
-    __tablename__ = "volume_summary_daily"
+    __table_args__ = (
+        Index("idx_md_realm_faction_day", "realm_id", "faction", "day"),
+        Index("idx_md_item", "item_id", "realm_id", "faction"),
+    )
 
-    day_start:     Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    item_id:       Mapped[int] = mapped_column(Integer, primary_key=True)
-    faction:       Mapped[str] = mapped_column(String(10), primary_key=True)
-    price:         Mapped[int] = mapped_column(Integer, primary_key=True)
-    
-    units_vanished: Mapped[int] = mapped_column(Integer)
-    events:         Mapped[int] = mapped_column(Integer)
 
 # ─── Book-keeping ────────────────────────────────────────────────────────
 
 class ScanLog(Base):
     __tablename__ = "scan_log"
 
-    faction:        Mapped[str] = mapped_column(String(10), primary_key=True)
-    scan_timestamp: Mapped[int] = mapped_column(BigInteger, primary_key=True)
-    zone:           Mapped[str] = mapped_column(String(50))
-    listing_count:  Mapped[int] = mapped_column(Integer)
-    ingested_at:    Mapped[int] = mapped_column(BigInteger)
-
-
-class ScanSnapshot(Base):
-    __tablename__ = "scan_snapshots"
-
-    id:                Mapped[int] = mapped_column(BigIntPK, primary_key=True, autoincrement=True)
-    scan_timestamp:    Mapped[int] = mapped_column(BigInteger, index=True)
-    faction:           Mapped[str] = mapped_column(String(10), index=True)
-    zone:              Mapped[str] = mapped_column(String(50), nullable=True)
-    item_id:           Mapped[int] = mapped_column(Integer, index=True)
-    item_name:         Mapped[str] = mapped_column(String(100), nullable=True)
-    seller:            Mapped[str] = mapped_column(String(50), nullable=True)
-    stack_size:        Mapped[int] = mapped_column(Integer)
-    unit_buyout_price: Mapped[int] = mapped_column(Integer)
-    duration_hours:    Mapped[int] = mapped_column(Integer, nullable=True)
+    realm_id:        Mapped[int] = mapped_column(Integer, primary_key=True)
+    faction:         Mapped[str] = mapped_column(String(10), primary_key=True)
+    scan_timestamp:  Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    zone:            Mapped[str] = mapped_column(String(80), nullable=True)
+    listing_count:   Mapped[int] = mapped_column(Integer)
+    dropped_count:   Mapped[int] = mapped_column(Integer, default=0)
+    vanished_count:  Mapped[int] = mapped_column(Integer, default=0)
+    ingested_at:     Mapped[int] = mapped_column(BigInteger)
+    contributor_id:  Mapped[int] = mapped_column(Integer, nullable=True)  # null = local ingest
+    client_interface: Mapped[int] = mapped_column(Integer, nullable=True)
+    client_season:   Mapped[int] = mapped_column(Integer, nullable=True)
+    addon_version:   Mapped[str] = mapped_column(String(20), nullable=True)
 
     __table_args__ = (
-        Index("idx_snap_faction_ts", "faction", "scan_timestamp"),
+        Index("idx_scanlog_contrib_ingested", "contributor_id", "ingested_at"),
     )
 
-    
+
+# Faction values accepted everywhere.
+FACTIONS = ("Alliance", "Horde", "Neutral")
+
+__all__ = [
+    "Base", "DimRealm", "DimItem", "Contributor", "LiveAuctionBook",
+    "AuctionEventLog", "MarketDaily", "ScanLog", "FACTIONS",
+]

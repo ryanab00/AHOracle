@@ -1,14 +1,18 @@
-
 #!/usr/bin/env python3
-"""AHOracle Watcher — auto-ingest SavedVariables on change.
+"""AHOracle Watcher: ingest or upload SavedVariables whenever WoW writes them.
 
-For a graphical version, use watcher_gui.py instead.
+WoW writes SavedVariables on logout or /reload, so a scan shows up a few
+seconds after either.
 
 Usage:
-    python watcher.py                   # auto-detects WoW, runs forever
-    python watcher.py --once            # ingest once and exit
-    python watcher.py --sv-file PATH    # explicit save file
-    python watcher.py --db URL          # explicit database
+    python watcher.py                       # auto-detect WoW, watch forever
+    python watcher.py --once                # process once and exit
+    python watcher.py --sv-file PATH
+    python watcher.py --api-url https://... --api-key aho_...   # upload mode (saved)
+    python watcher.py --realm Doomhowl --region US              # for pre-1.4 addon files
+
+Without an API URL + key, scans go into the local database (backend/ahoracle.db).
+For a graphical version, use watcher_gui.py.
 """
 from __future__ import annotations
 
@@ -18,105 +22,40 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy.orm import Session
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from backend import parse, pipeline
-from backend.db import make_engine, ensure_views
-from backend.models import Base
-
-
-
-from backend.ahoracle.config import (
-    load as load_config, save as save_config,
-    find_sv_file, is_valid_sv_file,
-)
-
-
-# ─── Rich output (falls back to plain if rich isn't installed) ───────────
-
-try:
-    from rich.console import Console
-    from rich.text import Text
-    _console = Console()
-
-    def _emit(markup: str) -> None:
-        _console.print(markup, highlight=False)
-except ImportError:
-    import re
-    _ansi_strip = re.compile(r"\[/?[a-zA-Z0-9_ #]+\]")
-
-    def _emit(markup: str) -> None:
-        print(_ansi_strip.sub("", markup))
-
-
-def _ts() -> str:
-    return datetime.now().strftime("%H:%M:%S")
+from ahoracle.config import find_sv_file, load as load_config, save as save_config  # noqa: E402
+from ahoracle.uploader import UploadError, format_result, process_file  # noqa: E402
 
 
 def _log(msg: str) -> None:
-    _emit(f"[dim]{_ts()}[/dim]  {msg}")
+    print(f"{datetime.now():%H:%M:%S}  {msg}", flush=True)
 
 
-# ─── Ingest ──────────────────────────────────────────────────────────────
-
-def ingest_once(sv_path: Path, db_url: str) -> None:
-    _log(f"Reading [cyan]{sv_path.name}[/cyan]")
+def run_once(sv_path: Path, cfg: dict) -> None:
+    _log(f"Reading {sv_path.name}")
     try:
-        db = parse.parse_saved_variables(sv_path)
-    except Exception as e:
-        _log(f"[red]Parse error:[/red] {e}")
+        mode, results = process_file(sv_path, cfg)
+    except UploadError as e:
+        _log(f"Upload failed: {e}")
         return
-
-    try:
-        engine = make_engine(db_url)
-        Base.metadata.create_all(engine)
-        ensure_views(engine)
-    except Exception as e:
-        _log(f"[red]DB error:[/red] {e}")
+    except Exception as e:  # parse/DB errors: report and keep watching
+        _log(f"Error: {e.__class__.__name__}: {e}")
         return
-
-    try:
-        results = []
-        with Session(engine) as session:
-            for faction, scan in parse.extract_scans(db):
-                r = pipeline.ingest_scan(session, scan)
-                results.append(r)
-            session.commit()
-    except Exception as e:
-        _log(f"[red]Ingest error:[/red] {e}")
-        return
-
     if not results:
-        _log("[yellow](no populated faction slots)[/yellow]")
-        return
-
+        _log("No scans in file.")
     for r in results:
-        if r.get("skipped"):
-            _log(f"  {r['faction']:9s} [dim]skipped ({r['skipped']})[/dim]")
-        else:
-            v = r["vanished"]
-            v_style = "green" if v else "dim"
-            _log(
-                f"  {r['faction']:9s} "
-                f"[cyan]{r['listing_count']:>6d}[/cyan] listings  "
-                f"[{v_style}]{v:>5d} vanished[/{v_style}]  "
-                f"[dim]{r['zone']}[/dim]"
-            )
+        _log(f"  [{mode}] {format_result(r)}")
 
 
-# ─── Watch loop ──────────────────────────────────────────────────────────
+def watch(sv_path: Path, cfg: dict) -> None:
+    poll, stable = int(cfg["poll_seconds"]), int(cfg["stable_seconds"])
+    target = cfg["api_url"] if cfg.get("api_url") and cfg.get("api_key") else "local database"
+    _log(f"Watching {sv_path}")
+    _log(f"Sending to {target}. Ctrl+C to stop.")
+    run_once(sv_path, cfg)
 
-def watch(sv_path: Path, db_url: str, poll: int, stable: int) -> None:
-    _log(f"Watching [cyan]{sv_path}[/cyan]")
-    _log(f"Database [cyan]{db_url}[/cyan]")
-    _log("[dim]Ctrl+C to stop.[/dim]")
-    print()
-
-    ingest_once(sv_path, db_url)
-
-    last_mtime    = sv_path.stat().st_mtime
-    pending_since = None
-
+    last_mtime, pending_since = sv_path.stat().st_mtime, None
     try:
         while True:
             time.sleep(poll)
@@ -124,57 +63,50 @@ def watch(sv_path: Path, db_url: str, poll: int, stable: int) -> None:
                 mtime = sv_path.stat().st_mtime
             except FileNotFoundError:
                 continue
-
             if mtime != last_mtime:
-                pending_since = time.time()
-                last_mtime    = mtime
-                continue
-
-            if pending_since is not None and (time.time() - pending_since) >= stable:
-                print()
-                _log("[cyan]── File changed — ingesting ──[/cyan]")
-                ingest_once(sv_path, db_url)
+                last_mtime, pending_since = mtime, time.time()
+            elif pending_since and time.time() - pending_since >= stable:
+                _log("File changed, processing.")
+                run_once(sv_path, cfg)
                 pending_since = None
     except KeyboardInterrupt:
         _log("Stopped.")
 
 
-# ─── Entry point ─────────────────────────────────────────────────────────
-
 def main() -> int:
     ap = argparse.ArgumentParser(description="AHOracle Watcher")
     ap.add_argument("--sv-file", type=Path, help="Path to AHOracle.lua")
-    ap.add_argument("--db",      help="SQLAlchemy DB URL")
-    ap.add_argument("--once",    action="store_true", help="Ingest once and exit")
+    ap.add_argument("--db", help="SQLAlchemy URL for local mode")
+    ap.add_argument("--api-url", help="AHOracle API base URL (enables upload mode)")
+    ap.add_argument("--api-key", help="Contributor API key (aho_...)")
+    ap.add_argument("--realm", help="Realm for files written by addon < 1.4")
+    ap.add_argument("--region", help="Region for --realm (default US)")
+    ap.add_argument("--once", action="store_true", help="Process once and exit")
     args = ap.parse_args()
 
     cfg = load_config()
+    changed = False
+    for key, val in (("db_url", args.db), ("api_url", args.api_url), ("api_key", args.api_key),
+                     ("realm", args.realm), ("region", args.region)):
+        if val:
+            cfg[key], changed = val, True
 
-    # Resolve SV file
     sv_path = args.sv_file or (Path(cfg["sv_file"]) if cfg.get("sv_file") else None)
     if not sv_path or not sv_path.exists():
         _log("Looking for WoW installation...")
-        detected = find_sv_file()
-        if detected:
-            _log(f"Auto-detected: [cyan]{detected}[/cyan]")
-            sv_path = detected
-            cfg["sv_file"] = str(detected)
-            save_config(cfg)
-        else:
-            _log("[red]Could not locate AHOracle.lua automatically.[/red]")
-            _log("Run [cyan]python watcher_gui.py[/cyan] for a setup window,")
-            _log("or pass [cyan]--sv-file[/cyan] with the full path.")
+        sv_path = find_sv_file()
+        if not sv_path:
+            _log("Could not find AHOracle.lua. Pass --sv-file or run watcher_gui.py.")
             return 1
-
-    db_url = args.db or cfg["db_url"]
+        _log(f"Found {sv_path}")
+        cfg["sv_file"], changed = str(sv_path), True
+    if changed:
+        save_config(cfg)
 
     if args.once:
-        ingest_once(sv_path, db_url)
-        return 0
-
-    watch(sv_path, db_url,
-          poll=int(cfg["poll_seconds"]),
-          stable=int(cfg["stable_seconds"]))
+        run_once(sv_path, cfg)
+    else:
+        watch(sv_path, cfg)
     return 0
 
 

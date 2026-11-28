@@ -1,66 +1,82 @@
 # AH Oracle
 
-A community-driven Auction House intelligence platform for WoW Classic Era. 
-This project collects auction data via the AHDB addon, processes it into a local SQLite/PostgreSQL database, and serves a real-time dashboard with market depth, price histories, and crafting profitability.
+An open-source, community-driven auction house data platform for WoW Classic realms:
+an addon collects scans, a desktop watcher uploads them, and a FastAPI service serves
+per-realm market data to a Nuxt dashboard and to anyone who wants the API.
 
 ## 🏗️ Architecture
 
-- **Data Source:** `AuctionDB` (AHDB) addon running in-game. It uses Blizzard's native `C_AuctionHouse` API to capture 20,000+ items in seconds.
-- **ETL Pipeline:** Python script that parses the `AuctionDB.lua` file, diffs the data against the previous scan to find vanished items, and calculates hourly OHLCV bars.
-- **Database:** SQLite (default for local dev) or PostgreSQL.
-- **Backend:** FastAPI serving read-only REST endpoints.
-- **Frontend:** Nuxt 3 (Vue 3) with Tailwind CSS and Chart.js.
+```
+AHOracle addon (Lua)  →  SavedVariables  →  watcher  ─┬─ local mode:  SQLite (backend/ahoracle.db)
+                                                       └─ upload mode: POST /v1/ingest → hosted Postgres
+                                                                              ↓
+                                                          FastAPI read API  →  Nuxt dashboard
+```
+
+- **Addon:** player-initiated category scans plus passive fragment capture. Each scan records
+  realm, region, faction, client version and the raw time-left code of every listing.
+- **Pipeline** (`backend/ahoracle/pipeline.py`): diffs each scan against the previous order book,
+  classifies vanished listings (SOLD / RELISTED / UNKNOWN), drops outlier prices, and merges the scan
+  into one daily bar per realm/faction/item. Runs on SQLite and PostgreSQL.
+- **Ingest API:** `POST /v1/ingest` with a contributor key (`X-API-Key`), gzip bodies, schema
+  validation, freshness checks and per-key rate limits.
+- **Read API:** every endpoint takes `?region=US&realm=doomhowl`; `GET /realms` lists realms and
+  data freshness. Interactive docs at `/docs`.
 
 ## 📋 Prerequisites
 
 - Python 3.10+
 - Node.js 18+
-- The **AHDB** addon installed in WoW Classic Era.
+- WoW Classic with the AHOracle addon (`Addon/AHOracle`) or AuctionDB (AHDB)
 
 ## 🚀 Setup & Installation
 
-### 1. Backend (ETL & API)
-Open a terminal in the `ahoracle-etl` folder:
 ```bash
 python -m venv .venv
-# Activate venv:
-# Windows: .venv\Scripts\activate
-# Mac/Linux: source .venv/bin/activate
-pip install -r requirements.txt
-```
-
-### 2. Frontend (Nuxt)
-Open a terminal in the `frontend` folder:
-```bash
-npm install
+.venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
+pip install -r backend/requirements.txt -r backend/requirements-dev.txt
+cd frontend && npm install
 ```
 
 ## 🏃‍♂️ How to Run (Development)
 
-To run the entire stack (Watcher, API, and Frontend) with one command, run this from the root folder:
-
 ```bash
-python start_dev.py
+python start_dev.py               # watcher GUI + API (:8000) + Nuxt (:3000)
 ```
 
-This will start:
-1. The ETL Watcher (monitors `AuctionDB.lua` for new scans).
-2. FastAPI on `http://localhost:8000`.
-3. Nuxt on `http://localhost:3000`.
+Backend commands (run from `backend/`):
+
+| Command | What it does |
+|---|---|
+| `python cli.py ingest` | Parse the detected SavedVariables file into the local DB |
+| `python cli.py ingest --realm Doomhowl --region US` | Same, for files from addon < 1.4 (no realm recorded) |
+| `python cli.py inspect` | Rows per realm/faction |
+| `python cli.py create-key --name someone` | Issue a contributor API key |
+| `python cli.py realm doomhowl --flavor hardcore` | Correct a realm's game flavor |
+| `python watcher.py --api-url URL --api-key KEY` | Watch the SV file and upload instead of writing locally |
+| `python -m pytest tests` | Run the test suite |
 
 ### How to Scan (In-Game)
-1. Open the Auction House.
-2. Type `/ahdb scan` to take a full scan (takes ~1 second).
-3. Log out or `/reload` to save the file to disk.
-4. The Watcher will automatically ingest it into the database.
+1. Open the Auction House in a capital (or Gadgetzan / Booty Bay / Everlook for neutral).
+2. Click **Scan** in the AHOracle window.
+3. Log out or `/reload` so WoW writes SavedVariables; the watcher picks it up a few seconds later.
 
 ## 🗄️ Database Schema
 
-- `live_auction_book`: The current cheapest listings (overwritten on every full scan).
-- `scan_snapshots`: An append-only history of every listing ever seen.
-- `auction_event_log`: Items that vanished between scans (SOLD/EXPIRED).
-- `ohlcv_session`: Compressed hourly price data for charting.
-- `dim_items`: Static item metadata.
+| Table | Tier | Contents |
+|---|---|---|
+| `dim_realms` | dimension | region, realm, slug, flavor (era / hardcore / sod / anniversary / tbc) |
+| `dim_items` | dimension | item names and metadata |
+| `live_auction_book` | hot | current listings per realm+faction, replaced each full scan |
+| `auction_event_log` | warm | vanished listings with classification, kept 14 days |
+| `market_daily` | cold | one row per realm/faction/item/day: OHLC of market value, min buyout, median, supply, sold / unknown units |
+| `scan_log` | bookkeeping | every ingested scan, its contributor and client version |
+| `contributors` | auth | hashed API keys and accept/reject counts |
+
+**Market value** is TSM-style: the unit-weighted mean of the cheapest 15–30% of units on the AH.
+**Sold** means a listing vanished before its time-left could have run out (it sold or was cancelled);
+with daily scans most vanishes are **unknown** (sold or expired). A seller reposting the same stack at a
+new price is **relisted**, not a sale.
 
 ## 🧪 Modules
 
@@ -69,7 +85,8 @@ This will start:
 - **Consumables Tracker:** Calculates the exact cost to craft raid consumables based on current AH reagent prices (Order Book matching).
 
 ## 🛠️ Configuration
-Copy `.env.example` to `.env` in the `ahoracle-etl` folder to configure your database URL or custom WoW installation path.
+Copy `backend/.env.example` to `backend/.env`. With no database URL set, everything uses the local
+SQLite file `backend/ahoracle.db`. Watcher settings live in `~/.ahoracle/config.json`.
 
 ---
 

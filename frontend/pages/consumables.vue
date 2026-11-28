@@ -14,7 +14,7 @@ const errorMsg = ref(null)
 const loadConsumables = async () => {
   loading.value = true
   errorMsg.value = null
-  const url = `${apiBase()}/consumables?quantity=1&faction=${factionStore.current}`
+  const url = apiUrl("/consumables", { quantity: 1, faction: factionStore.current })
   
   try {
     consumables.value = await toolStore.fetchWithCache(url, true)

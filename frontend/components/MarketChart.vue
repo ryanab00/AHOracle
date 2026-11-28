@@ -1,9 +1,9 @@
 <script setup>
 import { computed } from 'vue'
-import { Chart as ChartJS, Title, Tooltip, Legend, LineElement, BarElement, LinearScale, PointElement, CategoryScale, Filler } from 'chart.js'
+import { Chart as ChartJS, Title, Tooltip, Legend, LineElement, BarElement, LinearScale, PointElement, CategoryScale, Filler, BarController, LineController } from 'chart.js'
 import { Chart } from 'vue-chartjs'
 
-ChartJS.register(Title, Tooltip, Legend, LineElement, BarElement, LinearScale, PointElement, CategoryScale, Filler)
+ChartJS.register(Title, Tooltip, Legend, LineElement, BarElement, LinearScale, PointElement, CategoryScale, Filler, BarController, LineController)
 
 const props = defineProps({ data: Array, faction: String })
 
@@ -14,7 +14,7 @@ const chartData = computed(() => {
     datasets: [
       {
         type: 'bar',
-        label: 'Volume',
+        label: 'Units gone (sold or expired)',
         data: props.data.map(d => isHorde ? d.HordeVolume : d.AllianceVolume),
         backgroundColor: '#4b5563',
         yAxisID: 'y1',

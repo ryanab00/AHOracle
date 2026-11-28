@@ -35,12 +35,26 @@ def parse_saved_variables(path) -> dict:
     return _slpp_parse(text[brace:])
 
 
-def extract_scans(db: dict):
-    """Yields (faction, scan_dict) depending on which addon format was parsed."""
-    if "ah" in db:
-        yield from extract_ahdb_scans(db)
-    else:
-        yield from extract_ahoracle_scans(db)
+def extract_scans(db: dict, default_realm: dict | None = None):
+    """Yield normalized scan dicts (the format pipeline.ingest_scan expects).
+
+    `default_realm` ({"region": "US", "name": "Doomhowl"}) is used for files
+    written by addon versions that did not record the realm. Scans with no
+    realm and no default are skipped, since they can't be attributed.
+    """
+    default_realm = default_realm or {}
+    raw = extract_ahdb_scans(db) if "ah" in db else extract_ahoracle_scans(db)
+    for faction, scan in raw:
+        realm = scan.get("realm") or default_realm
+        if not realm.get("name"):
+            print(f"warning: skipping {faction} scan with no realm "
+                  f"(pass --realm/--region for files from addon < 1.4)")
+            continue
+        # AHDB records the realm name but not the region.
+        region = realm.get("region") or default_realm.get("region") or "??"
+        scan["realm"] = {"region": region, "name": realm["name"]}
+        scan.setdefault("client", {})
+        yield faction, scan
 
 
 # ─── AHDB Parser ─────────────────────────────────────────────────────────
@@ -119,48 +133,79 @@ def extract_ahdb_scans(db):
                                     "seller": seller,
                                     "stack_size": itemCount,
                                     "unit_buyout_price": math.floor(buyoutPrice / itemCount),
-                                    "duration_hours": 0,
+                                    "time_left": int(timeleft) if 1 <= timeleft <= 4 else 0,
                                 })
                                 
         yield faction, {
             "faction": faction,
             "scan_timestamp": ts,
-            "zone": scan_entry.get("realm", "Unknown"),
-            "listings": listings
+            "zone": None,
+            "realm": ({"region": None, "name": scan_entry["realm"]}
+                      if scan_entry.get("realm") else None),
+            "listings": [c for c in (_clean_listing(l) for l in listings) if c],
         }
 
 
-# ─── AHOracle Parser (Legacy) ────────────────────────────────────────────
+# ─── AHOracle Parser ─────────────────────────────────────────────────────
+#
+# Addon >= 1.4 keys scans by "<realm>|<faction>" and stores realm/client info
+# on each scan. Older versions keyed by faction only, with no realm.
+
+def _clean_listing(l: dict) -> dict | None:
+    try:
+        item_id = int(l["item_id"])
+        stack = int(l["stack_size"])
+        price = int(l["unit_buyout_price"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    # Same bounds the ingest API enforces. A price of 0 happens when a
+    # buyout is smaller than the stack count (under 1 copper per unit).
+    if not (0 < item_id <= 10_000_000 and 0 < stack <= 1000 and 0 < price <= 100_000_000_000):
+        return None
+    try:
+        time_left = int(l.get("time_left") or 0)
+    except (TypeError, ValueError):
+        time_left = 0
+    if not 0 <= time_left <= 4:
+        time_left = 0
+    # Pre-1.4 addons stored a wrongly mapped duration_hours instead; it is ignored.
+    return {
+        "item_id": item_id,
+        "item_name": (l.get("item_name") or "")[:100],
+        "seller": (l.get("seller") or "Unknown")[:50],
+        "stack_size": stack,
+        "unit_buyout_price": price,
+        "time_left": time_left,
+    }
+
 
 def extract_ahoracle_scans(db: dict):
     scans = db.get("scans") or {}
-    for faction in FACTIONS:
-        scan = scans.get(faction)
-        if not scan:
+    for key, scan in scans.items():
+        if not isinstance(scan, dict):
             continue
-
+        faction = scan.get("faction") or (key if key in FACTIONS else None)
+        if faction not in FACTIONS:
+            continue
         ts = int(scan.get("scan_timestamp") or 0)
         if ts <= 0:
             continue
 
-        listings = scan.get("listings") or []
-        clean = []
-        for l in listings:
-            try:
-                clean.append({
-                    "item_id":           int(l["item_id"]),
-                    "item_name":         l.get("item_name") or "",
-                    "seller":            l.get("seller") or "Unknown",
-                    "stack_size":        int(l["stack_size"]),
-                    "unit_buyout_price": int(l["unit_buyout_price"]),
-                    "duration_hours":    int(l.get("duration_hours") or 0),
-                })
-            except (KeyError, TypeError, ValueError):
-                continue
+        realm = None
+        if scan.get("realm"):
+            realm = {"region": scan.get("region"), "name": scan["realm"]}
 
+        listings = [c for c in (_clean_listing(l) for l in scan.get("listings") or []) if c]
         yield faction, {
-            "faction":        faction,
+            "faction": faction,
             "scan_timestamp": ts,
-            "zone":           scan.get("zone") or "Unknown",
-            "listings":       clean,
+            "zone": scan.get("zone") or None,
+            "realm": realm,
+            "client": {
+                "interface": scan.get("interface"),
+                "season": scan.get("season"),
+                "hardcore": bool(scan.get("hardcore")),
+                "addon_version": scan.get("addon_version"),
+            },
+            "listings": listings,
         }

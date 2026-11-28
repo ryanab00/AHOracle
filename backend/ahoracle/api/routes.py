@@ -5,27 +5,28 @@ and serves the endpoints consumed by the Nuxt frontend.
 """
 import json
 import time
+from collections import defaultdict
 from pathlib import Path
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import cast, func, or_, select, text, String
 from sqlalchemy.orm import Session
 
-from ahoracle.db import make_engine
 from ahoracle.models import (
     DimItem,
+    DimRealm,
     LiveAuctionBook,
-    OHLCVSession,
+    MarketDaily,
     ScanLog,
 )
+from ahoracle.api.deps import get_db, get_realm
 
 router = APIRouter()
-engine = make_engine()
 
 
-def get_db():
-    with Session(engine) as session:
-        yield session
+def _realm_json(r: DimRealm) -> dict:
+    return {"realm_id": r.realm_id, "region": r.region, "name": r.name,
+            "slug": r.slug, "flavor": r.flavor}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -82,7 +83,7 @@ IMPOSSIBLE = 999_999_999_99
 # Market data helpers
 # ─────────────────────────────────────────────────────────────────────────────
 def _item_listings_from_db(
-    db: Session, faction: str
+    db: Session, realm_id: int, faction: str
 ) -> dict[int, list[tuple[int, int]]]:
     """Returns {item_id: [(unit_price, stack_size), ...] sorted ascending}."""
     stmt = (
@@ -91,7 +92,7 @@ def _item_listings_from_db(
             LiveAuctionBook.unit_buyout_price,
             LiveAuctionBook.stack_size,
         )
-        .where(LiveAuctionBook.faction == faction)
+        .where(LiveAuctionBook.realm_id == realm_id, LiveAuctionBook.faction == faction)
         .order_by(LiveAuctionBook.item_id, LiveAuctionBook.unit_buyout_price)
     )
     out: dict[int, list[tuple[int, int]]] = {}
@@ -100,23 +101,20 @@ def _item_listings_from_db(
     return out
 
 
-def _seven_day_avg(db: Session, faction: str) -> dict[int, int]:
-    """Average OHLCV avg_price over the last 7 days per item."""
-    cutoff = int(time.time()) - 7 * 86400
-    sql = text(
-        """
-        SELECT item_id, AVG(avg_price) AS avg
-        FROM ohlcv_session
-        WHERE faction = :faction
-          AND bucket_start >= :cutoff
-          AND avg_price IS NOT NULL
-        GROUP BY item_id
-        """
+def _seven_day_avg(db: Session, realm_id: int, faction: str) -> dict[int, int]:
+    """Mean daily market value over the 7 days up to the latest data."""
+    latest = db.scalar(
+        select(func.max(MarketDaily.day))
+        .where(MarketDaily.realm_id == realm_id, MarketDaily.faction == faction)
+    ) or 0
+    stmt = (
+        select(MarketDaily.item_id, func.avg(MarketDaily.market_value))
+        .where(MarketDaily.realm_id == realm_id, MarketDaily.faction == faction,
+               MarketDaily.day >= latest - 6 * 86400,
+               MarketDaily.market_value.is_not(None))
+        .group_by(MarketDaily.item_id)
     )
-    out: dict[int, int] = {}
-    for row in db.execute(sql, {"faction": faction, "cutoff": cutoff}):
-        out[int(row.item_id)] = int(row.avg or 0)
-    return out
+    return {int(i): int(avg or 0) for i, avg in db.execute(stmt)}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -295,7 +293,9 @@ def health_check(db: Session = Depends(get_db)):
     scans = db.scalar(select(func.count()).select_from(ScanLog)) or 0
     items = db.scalar(select(func.count()).select_from(DimItem)) or 0
     live = db.scalar(select(func.count()).select_from(LiveAuctionBook)) or 0
+    realms = db.scalar(select(func.count()).select_from(DimRealm)) or 0
     return {
+        "realms": realms,
         "scans": scans,
         "items": items,
         "live": live,
@@ -304,13 +304,32 @@ def health_check(db: Session = Depends(get_db)):
     }
 
 
+@router.get("/realms")
+def list_realms(db: Session = Depends(get_db)):
+    """Every realm with data, with last scan time per faction (data freshness)."""
+    last: dict[int, dict] = defaultdict(dict)
+    for realm_id, faction, ts, n in db.execute(
+        select(ScanLog.realm_id, ScanLog.faction, func.max(ScanLog.scan_timestamp),
+               func.count()).group_by(ScanLog.realm_id, ScanLog.faction)
+    ):
+        last[realm_id][faction] = {"last_scan": int(ts), "scans": int(n)}
+    out = []
+    for r in db.scalars(select(DimRealm).order_by(DimRealm.region, DimRealm.name)):
+        factions = last.get(r.realm_id, {})
+        out.append({**_realm_json(r), "factions": factions,
+                    "last_scan": max((f["last_scan"] for f in factions.values()), default=0)})
+    out.sort(key=lambda x: x["last_scan"], reverse=True)
+    return out
+
+
 @router.get("/last_scan")
-def get_last_scan(db: Session = Depends(get_db)):
+def get_last_scan(realm: DimRealm = Depends(get_realm), db: Session = Depends(get_db)):
     stmt = (
         select(ScanLog.faction, func.max(ScanLog.scan_timestamp))
+        .where(ScanLog.realm_id == realm.realm_id)
         .group_by(ScanLog.faction)
     )
-    out = {"Horde": 0, "Alliance": 0, "Neutral": 0}
+    out = {"Horde": 0, "Alliance": 0, "Neutral": 0, "realm": _realm_json(realm)}
     for faction, ts in db.execute(stmt):
         if faction in out:
             out[faction] = int(ts or 0)
@@ -323,6 +342,7 @@ def get_auctions(
     page: int = 1,
     per_page: int = 200,
     q: str = "",
+    realm: DimRealm = Depends(get_realm),
     db: Session = Depends(get_db),
 ):
     base = select(
@@ -332,7 +352,7 @@ def get_auctions(
         func.sum(LiveAuctionBook.stack_size).label("total_quantity"),
         func.min(LiveAuctionBook.unit_buyout_price).label("min_price"),
         func.max(LiveAuctionBook.unit_buyout_price).label("max_price"),
-    ).where(LiveAuctionBook.faction == faction)
+    ).where(LiveAuctionBook.realm_id == realm.realm_id, LiveAuctionBook.faction == faction)
 
     if q:
         q_like = f"%{q}%"
@@ -362,28 +382,37 @@ def get_auctions(
             "min_price": int(r.min_price or 0),
             "max_price": int(r.max_price or 0),
         })
-    return {"page": page, "per_page": per_page, "total": total, "items": items}
+    return {"page": page, "per_page": per_page, "total": total, "items": items,
+            "realm": _realm_json(realm)}
 
 
 @router.get("/items/{item_id}/history")
-def item_history(item_id: int, db: Session = Depends(get_db)):
+def item_history(
+    item_id: int,
+    realm: DimRealm = Depends(get_realm),
+    db: Session = Depends(get_db),
+):
     stmt = (
-        select(OHLCVSession)
-        .where(OHLCVSession.item_id == item_id)
-        .order_by(OHLCVSession.bucket_start)
+        select(MarketDaily)
+        .where(MarketDaily.item_id == item_id, MarketDaily.realm_id == realm.realm_id)
+        .order_by(MarketDaily.day)
     )
-    history = list(db.scalars(stmt))
-
     time_map: dict[int, dict] = {}
-    for h in history:
-        t = h.bucket_start * 1000
-        bucket = time_map.setdefault(t, {"time": t})
-        bucket[f"{h.faction}Price"] = h.avg_price
-        bucket[f"{h.faction}Volume"] = h.volume
+    for h in db.scalars(stmt):
+        t = h.day * 1000
+        b = time_map.setdefault(t, {"time": t})
+        f = h.faction
+        b[f"{f}Price"] = h.market_value
+        b[f"{f}MinBuyout"] = h.min_buyout
+        b[f"{f}Supply"] = h.supply
+        b[f"{f}Sold"] = h.sold_units
+        b[f"{f}Unknown"] = h.unknown_units
+        # Units that left the AH without being reposted: sold, cancelled or expired.
+        b[f"{f}Volume"] = (h.sold_units or 0) + (h.unknown_units or 0)
 
     listing_stmt = (
         select(LiveAuctionBook)
-        .where(LiveAuctionBook.item_id == item_id)
+        .where(LiveAuctionBook.item_id == item_id, LiveAuctionBook.realm_id == realm.realm_id)
         .order_by(LiveAuctionBook.unit_buyout_price, LiveAuctionBook.stack_size)
     )
     listings = list(db.scalars(listing_stmt))
@@ -401,6 +430,7 @@ def item_history(item_id: int, db: Session = Depends(get_db)):
 
     item = db.get(DimItem, item_id)
     return {
+        "realm": _realm_json(realm),
         "item": {
             "item_id": item_id,
             "item_name": (item.item_name if item and item.item_name else None)
@@ -414,7 +444,7 @@ def item_history(item_id: int, db: Session = Depends(get_db)):
                 "seller": l.seller,
                 "stack_size": l.stack_size,
                 "unit_buyout_price": l.unit_buyout_price,
-                "duration_hours": l.duration_hours,
+                "time_left": l.time_left,
             }
             for l in listings
         ],
@@ -425,10 +455,11 @@ def item_history(item_id: int, db: Session = Depends(get_db)):
 def get_consumables(
     quantity: int = 1,
     faction: str = "Horde",
+    realm: DimRealm = Depends(get_realm),
     db: Session = Depends(get_db),
 ):
-    item_listings = _item_listings_from_db(db, faction)
-    hist_avg = _seven_day_avg(db, faction)
+    item_listings = _item_listings_from_db(db, realm.realm_id, faction)
+    hist_avg = _seven_day_avg(db, realm.realm_id, faction)
     qty = max(1, quantity)
 
     out = []
@@ -445,10 +476,11 @@ def get_consumables(
 def get_professions(
     quantity: int = 1,
     faction: str = "Horde",
+    realm: DimRealm = Depends(get_realm),
     db: Session = Depends(get_db),
 ):
-    item_listings = _item_listings_from_db(db, faction)
-    hist_avg = _seven_day_avg(db, faction)
+    item_listings = _item_listings_from_db(db, realm.realm_id, faction)
+    hist_avg = _seven_day_avg(db, realm.realm_id, faction)
     qty = max(1, quantity)
 
     out = []
@@ -461,13 +493,14 @@ def get_professions(
 @router.get("/arbitrage")
 def get_arbitrage(
     direction: str = "ally_to_horde",
+    realm: DimRealm = Depends(get_realm),
     db: Session = Depends(get_db),
 ):
     src_faction = "Alliance" if direction == "ally_to_horde" else "Horde"
     dst_faction = "Horde" if direction == "ally_to_horde" else "Alliance"
 
-    src_listings = _item_listings_from_db(db, src_faction)
-    dst_listings = _item_listings_from_db(db, dst_faction)
+    src_listings = _item_listings_from_db(db, realm.realm_id, src_faction)
+    dst_listings = _item_listings_from_db(db, realm.realm_id, dst_faction)
 
     out = []
     for recipe in RECIPES:

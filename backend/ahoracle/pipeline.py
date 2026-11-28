@@ -1,256 +1,398 @@
+"""Scan ingestion: diff, classify, roll up, store.
+
+Works on both SQLite (local / contributors) and PostgreSQL (hosted). All
+aggregation happens in Python so no dialect-specific SQL is needed.
+
+A scan handed to `ingest_scan` is a plain dict (see `ScanIn` in
+api/ingest.py for the validated wire format):
+
+    {
+      "realm":  {"region": "US", "name": "Doomhowl"},
+      "client": {"interface": 11507, "season": 12, "hardcore": True, "addon_version": "1.4.0"},
+      "faction": "Horde", "zone": "Orgrimmar", "scan_timestamp": 1795189160,
+      "listings": [{"item_id", "item_name", "seller", "stack_size",
+                    "unit_buyout_price", "time_left"}, ...]
+    }
+"""
+from __future__ import annotations
+
 import time
+from collections import Counter, defaultdict
 from typing import Iterable
-from sqlalchemy import select, delete
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from sqlalchemy import delete, select
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
 from .models import (
-    LiveAuctionBook, DimItem, AuctionEventLog,
-    OHLCVSession, ScanLog, ScanSnapshot
+    AuctionEventLog, DimItem, LiveAuctionBook, MarketDaily, ScanLog,
 )
+from .realms import derive_flavor, get_or_create_realm
 
-def _now_epoch() -> int:
-    return int(time.time())
+DAY = 86400
 
-def _already_ingested(session: Session, faction: str, scan_ts: int) -> bool:
-    return session.get(ScanLog, (faction, scan_ts)) is not None
+# Vanished listings are kept raw this long, then only exist as daily rollups.
+RAW_EVENT_RETENTION_DAYS = 14
 
-def _chunked_insert(session: Session, table, rows: list[dict], chunk_size: int = 1000):
-    """Safely inserts large lists in batches to avoid Postgres parameter limits."""
-    for i in range(0, len(rows), chunk_size):
-        chunk = rows[i:i + chunk_size]
-        session.execute(pg_insert(table).values(chunk))
+# Listings priced this many times above/below the item's recent market value
+# are dropped as likely bad data (or poisoning). Only applied when a reference
+# price exists.
+OUTLIER_FACTOR = 100
 
-def _chunked_upsert(session: Session, table, rows: list[dict], index_elements: list[str], chunk_size: int = 1000):
-    """Safely upserts large lists in batches."""
-    for i in range(0, len(rows), chunk_size):
-        chunk = rows[i:i + chunk_size]
-        stmt = pg_insert(table).values(chunk)
-        update_cols = {col: getattr(stmt.excluded, col) for col in chunk[0].keys() if col not in index_elements}
-        stmt = stmt.on_conflict_do_update(
-            index_elements=index_elements,
-            set_=update_cols
-        )
+# Hours remaining implied by GetAuctionItemTimeLeft codes (Classic: 2/8/24h listings).
+#   code: (min_hours_left, max_hours_left)
+TIME_LEFT_HOURS = {1: (0.0, 0.5), 2: (0.5, 2.0), 3: (2.0, 12.0), 4: (12.0, 24.0)}
+
+
+# ─── Dialect-agnostic upsert ─────────────────────────────────────────────
+
+def _insert_for(session: Session):
+    name = session.get_bind().dialect.name
+    if name == "postgresql":
+        return postgresql.insert
+    if name == "sqlite":
+        return sqlite.insert
+    raise RuntimeError(f"Unsupported database dialect: {name}")
+
+
+def _chunks(rows: list[dict], size: int) -> Iterable[list[dict]]:
+    for i in range(0, len(rows), size):
+        yield rows[i:i + size]
+
+
+def bulk_insert(session: Session, table, rows: list[dict], chunk_size: int = 500) -> None:
+    if not rows:
+        return
+    insert = _insert_for(session)
+    for chunk in _chunks(rows, chunk_size):
+        session.execute(insert(table).values(chunk))
+
+
+def bulk_upsert(session: Session, table, rows: list[dict], keys: list[str],
+                chunk_size: int = 500) -> None:
+    if not rows:
+        return
+    insert = _insert_for(session)
+    for chunk in _chunks(rows, chunk_size):
+        stmt = insert(table).values(chunk)
+        update = {c: getattr(stmt.excluded, c) for c in chunk[0] if c not in keys}
+        if update:
+            stmt = stmt.on_conflict_do_update(index_elements=keys, set_=update)
+        else:
+            stmt = stmt.on_conflict_do_nothing(index_elements=keys)
         session.execute(stmt)
 
-def _upsert_dim_items(session: Session, listings: Iterable[dict]) -> None:
-    seen: dict[int, str] = {}
+
+# ─── Pricing ─────────────────────────────────────────────────────────────
+
+def market_value(listings: list[tuple[int, int]]) -> int:
+    """TSM-style market value from [(unit_price, stack_size), ...].
+
+    Walk units from cheapest up. Always take the cheapest 15% of units; keep
+    going up to 30% while the next price is within 20% of the last one taken.
+    Return the unit-weighted mean of what was taken. This ignores both lone
+    bargain listings' outsized effect on the median and the long tail of
+    overpriced listings that never sell.
+    """
+    if not listings:
+        return 0
+    rows = sorted(listings)
+    total_units = sum(q for _, q in rows)
+    floor_units = max(1, int(total_units * 0.15))
+    cap_units = max(floor_units, int(total_units * 0.30))
+
+    taken = 0
+    value = 0
+    last_price = rows[0][0]
+    for price, qty in rows:
+        if taken >= cap_units:
+            break
+        if taken >= floor_units and price > last_price * 1.2:
+            break
+        take = min(qty, cap_units - taken)
+        taken += take
+        value += price * take
+        last_price = price
+    return value // taken if taken else rows[0][0]
+
+
+def weighted_median(listings: list[tuple[int, int]]) -> int:
+    rows = sorted(listings)
+    half = sum(q for _, q in rows) / 2
+    running = 0
+    for price, qty in rows:
+        running += qty
+        if running >= half:
+            return price
+    return rows[-1][0] if rows else 0
+
+
+def item_stats(listings: list[dict]) -> dict[int, dict]:
+    by_item: dict[int, list[tuple[int, int]]] = defaultdict(list)
     for l in listings:
-        item_id = l.get("item_id")
-        item_name = l.get("item_name")
-        if item_id and item_name:
-            seen[item_id] = item_name
+        by_item[l["item_id"]].append((l["unit_buyout_price"], l["stack_size"]))
+    out = {}
+    for item_id, rows in by_item.items():
+        out[item_id] = {
+            "market_value": market_value(rows),
+            "min_buyout": min(p for p, _ in rows),
+            "median_price": weighted_median(rows),
+            "supply": sum(q for _, q in rows),
+            "listings": len(rows),
+        }
+    return out
 
-    if not seen:
+
+# ─── Validation against history ──────────────────────────────────────────
+
+def _reference_prices(session: Session, realm_id: int, faction: str, scan_ts: int) -> dict[int, int]:
+    """Latest market value per item over the previous 14 days."""
+    cutoff = scan_ts - 14 * DAY
+    stmt = (
+        select(MarketDaily.item_id, MarketDaily.market_value)
+        .where(MarketDaily.realm_id == realm_id, MarketDaily.faction == faction,
+               MarketDaily.day >= cutoff, MarketDaily.market_value.is_not(None))
+        .order_by(MarketDaily.day)
+    )
+    return {item_id: mv for item_id, mv in session.execute(stmt) if mv}
+
+
+def drop_outliers(listings: list[dict], reference: dict[int, int]) -> tuple[list[dict], int]:
+    kept, dropped = [], 0
+    for l in listings:
+        ref = reference.get(l["item_id"])
+        p = l["unit_buyout_price"]
+        if ref and (p > ref * OUTLIER_FACTOR or p * OUTLIER_FACTOR < ref):
+            dropped += 1
+            continue
+        kept.append(l)
+    return kept, dropped
+
+
+# ─── Vanished-listing detection ──────────────────────────────────────────
+
+def classify_vanish(time_left: int, gap_seconds: int) -> str:
+    """SOLD if the listing vanished before it could possibly have expired."""
+    bounds = TIME_LEFT_HOURS.get(time_left or 0)
+    if bounds and gap_seconds / 3600 < bounds[0]:
+        return "SOLD"
+    return "UNKNOWN"
+
+
+def detect_vanished(previous: list[LiveAuctionBook], current: list[dict], scan_ts: int) -> list[dict]:
+    """Multiset diff of the previous book against the current scan.
+
+    Keys are (item, seller, stack, price) with counts, so two identical stacks
+    from the same seller are tracked separately. A vanished listing whose
+    seller now has the same item+stack at a different price is RELISTED
+    (an undercut/repost), not a sale.
+    """
+    cur_exact = Counter(
+        (l["item_id"], l.get("seller") or "", l["stack_size"], l["unit_buyout_price"])
+        for l in current
+    )
+    # New listings (not carried over) by (item, seller, stack), for relist matching.
+    prev_exact = Counter(
+        (r.item_id, r.seller or "", r.stack_size, r.unit_buyout_price) for r in previous
+    )
+    new_by_iss = Counter()
+    for key, n in cur_exact.items():
+        extra = n - prev_exact.get(key, 0)
+        if extra > 0 and key[1]:
+            new_by_iss[key[:3]] += extra
+
+    remaining = dict(cur_exact)
+    events = []
+    for r in previous:
+        key = (r.item_id, r.seller or "", r.stack_size, r.unit_buyout_price)
+        if remaining.get(key, 0) > 0:
+            remaining[key] -= 1
+            continue
+        iss = key[:3]
+        # Relists can only be recognised when we know who the seller is.
+        if r.seller and new_by_iss.get(iss, 0) > 0:
+            new_by_iss[iss] -= 1
+            kind = "RELISTED"
+        else:
+            kind = classify_vanish(r.time_left, scan_ts - r.scan_timestamp)
+        events.append({
+            "realm_id": r.realm_id,
+            "faction": r.faction,
+            "item_id": r.item_id,
+            "seller": r.seller,
+            "unit_price": r.unit_buyout_price,
+            "quantity": r.stack_size,
+            "time_left": r.time_left or 0,
+            "last_seen": r.scan_timestamp,
+            "detected_at": scan_ts,
+            "disappearance_type": kind,
+        })
+    return events
+
+
+# ─── Daily rollup ────────────────────────────────────────────────────────
+
+def merge_daily(session: Session, realm_id: int, faction: str, scan_ts: int,
+                stats: dict[int, dict], events: list[dict]) -> int:
+    day = (scan_ts // DAY) * DAY
+
+    sales: dict[int, dict] = defaultdict(lambda: {"sold_units": 0, "sold_value": 0, "unknown_units": 0})
+    for e in events:
+        s = sales[e["item_id"]]
+        if e["disappearance_type"] == "SOLD":
+            s["sold_units"] += e["quantity"]
+            s["sold_value"] += e["quantity"] * e["unit_price"]
+        elif e["disappearance_type"] == "UNKNOWN":
+            s["unknown_units"] += e["quantity"]
+
+    item_ids = set(stats) | set(sales)
+    existing = {
+        b.item_id: b for b in session.scalars(
+            select(MarketDaily).where(MarketDaily.day == day, MarketDaily.realm_id == realm_id,
+                                      MarketDaily.faction == faction)
+        )
+    }
+
+    rows = []
+    for item_id in item_ids:
+        st = stats.get(item_id)
+        sl = sales.get(item_id, {"sold_units": 0, "sold_value": 0, "unknown_units": 0})
+        old = existing.get(item_id)
+        row = {"day": day, "realm_id": realm_id, "faction": faction, "item_id": item_id}
+
+        if old is None:
+            mv = st["market_value"] if st else None
+            row.update(
+                open_price=mv, high_price=mv, low_price=mv, close_price=mv, market_value=mv,
+                min_buyout=st["min_buyout"] if st else None,
+                median_price=st["median_price"] if st else None,
+                supply=st["supply"] if st else 0,
+                listings=st["listings"] if st else 0,
+                scan_count=1, **sl,
+            )
+        else:
+            row.update(
+                open_price=old.open_price, high_price=old.high_price, low_price=old.low_price,
+                close_price=old.close_price, market_value=old.market_value,
+                min_buyout=old.min_buyout, median_price=old.median_price,
+                supply=0, listings=0, scan_count=(old.scan_count or 0) + 1,
+                sold_units=(old.sold_units or 0) + sl["sold_units"],
+                sold_value=(old.sold_value or 0) + sl["sold_value"],
+                unknown_units=(old.unknown_units or 0) + sl["unknown_units"],
+            )
+            if st:
+                mv = st["market_value"]
+                priced_scans = max(1, old.scan_count or 1)
+                row.update(
+                    open_price=old.open_price if old.open_price is not None else mv,
+                    high_price=max(x for x in (old.high_price, mv) if x is not None),
+                    low_price=min(x for x in (old.low_price, mv) if x is not None),
+                    close_price=mv,
+                    market_value=(mv if old.market_value is None else
+                                  (old.market_value * priced_scans + mv) // (priced_scans + 1)),
+                    min_buyout=min(x for x in (old.min_buyout, st["min_buyout"]) if x is not None),
+                    median_price=st["median_price"],
+                    supply=st["supply"], listings=st["listings"],
+                )
+        rows.append(row)
+
+    bulk_upsert(session, MarketDaily, rows, ["day", "realm_id", "faction", "item_id"])
+    return len(rows)
+
+
+# ─── Entry point ─────────────────────────────────────────────────────────
+
+_NO_SELLER = {"", "unknown", "?"}
+
+
+def _normalize_listing(l: dict) -> dict:
+    """Missing sellers are stored as NULL however the source spelled them,
+    so the same listing keys identically scan to scan."""
+    seller = l.get("seller")
+    if seller is not None and str(seller).strip().lower() in _NO_SELLER:
+        seller = None
+    return {**l, "seller": seller}
+
+
+def _upsert_item_names(session: Session, listings: list[dict]) -> None:
+    names = {l["item_id"]: l["item_name"] for l in listings if l.get("item_name")}
+    if not names:
         return
+    known = {
+        i for (i,) in session.execute(select(DimItem.item_id).where(DimItem.item_id.in_(list(names))))
+    }
+    bulk_upsert(session, DimItem,
+                [{"item_id": i, "item_name": n} for i, n in names.items() if i not in known],
+                ["item_id"])
 
-    rows = [{"item_id": k, "item_name": v} for k, v in seen.items()]
-    _chunked_upsert(session, DimItem, rows, ['item_id'])
 
-def _load_current_live(session: Session, faction: str) -> list[LiveAuctionBook]:
-    return list(session.scalars(
-        select(LiveAuctionBook).where(LiveAuctionBook.faction == faction)
+def ingest_scan(session: Session, scan: dict, contributor_id: int | None = None,
+                now: int | None = None) -> dict:
+    """Ingest one full scan of one realm+faction AH. Caller commits."""
+    now = now or int(time.time())
+    client = scan.get("client") or {}
+    realm_info = scan["realm"]
+    faction = scan["faction"]
+    scan_ts = int(scan["scan_timestamp"])
+
+    realm = get_or_create_realm(
+        session, realm_info["region"], realm_info["name"],
+        derive_flavor(client.get("interface"), client.get("season"), client.get("hardcore")),
+    )
+    summary = {"realm": f"{realm.region}-{realm.name}", "faction": faction,
+               "scan_timestamp": scan_ts, "zone": scan.get("zone")}
+
+    if session.get(ScanLog, (realm.realm_id, faction, scan_ts)) is not None:
+        return {**summary, "skipped": "already ingested"}
+
+    latest = session.scalar(
+        select(ScanLog.scan_timestamp)
+        .where(ScanLog.realm_id == realm.realm_id, ScanLog.faction == faction)
+        .order_by(ScanLog.scan_timestamp.desc()).limit(1)
+    )
+    if latest is not None and scan_ts < latest:
+        return {**summary, "skipped": "older than the current order book"}
+
+    listings, dropped = drop_outliers(
+        [_normalize_listing(l) for l in scan["listings"]],
+        _reference_prices(session, realm.realm_id, faction, scan_ts),
+    )
+
+    previous = list(session.scalars(
+        select(LiveAuctionBook)
+        .where(LiveAuctionBook.realm_id == realm.realm_id, LiveAuctionBook.faction == faction)
     ))
+    events = detect_vanished(previous, listings, scan_ts)
+    bulk_insert(session, AuctionEventLog, events)
 
-def _detect_vanished(previous_rows, current_listings, current_scan_ts) -> list[dict]:
-    def key_of(item_id, seller, stack, price):
-        return f"{item_id}|{seller}|{stack}|{price}"
+    session.execute(delete(LiveAuctionBook).where(
+        LiveAuctionBook.realm_id == realm.realm_id, LiveAuctionBook.faction == faction))
+    bulk_insert(session, LiveAuctionBook, [
+        {
+            "realm_id": realm.realm_id, "faction": faction, "scan_timestamp": scan_ts,
+            "item_id": l["item_id"], "item_name": l.get("item_name"),
+            "seller": l.get("seller"), "stack_size": l["stack_size"],
+            "unit_buyout_price": l["unit_buyout_price"], "time_left": l.get("time_left") or 0,
+        }
+        for l in listings
+    ])
 
-    current_keys = {
-        key_of(l["item_id"], l.get("seller", ""), l["stack_size"], l["unit_buyout_price"])
-        for l in current_listings
-    }
+    _upsert_item_names(session, listings)
+    bars = merge_daily(session, realm.realm_id, faction, scan_ts, item_stats(listings), events)
 
-    vanished = []
-    for row in previous_rows:
-        k = key_of(row.item_id, row.seller, row.stack_size, row.unit_buyout_price)
-        if k not in current_keys:
-            vanished.append({
-                "item_id": row.item_id,
-                "faction": row.faction,
-                "seller": row.seller,
-                "unit_price": row.unit_buyout_price,
-                "quantity": row.stack_size,
-                "duration_hours": row.duration_hours,
-                "first_seen": None,
-                "last_seen": row.scan_timestamp,
-                "detected_at": current_scan_ts,
-                "detection_resolution_seconds": current_scan_ts - row.scan_timestamp,
-                "disappearance_type": "VANISHED",
-                "confidence": 1.0,
-            })
-    return vanished
+    session.execute(delete(AuctionEventLog).where(
+        AuctionEventLog.detected_at < now - RAW_EVENT_RETENTION_DAYS * DAY))
 
-from sqlalchemy import text
+    session.add(ScanLog(
+        realm_id=realm.realm_id, faction=faction, scan_timestamp=scan_ts,
+        zone=scan.get("zone"), listing_count=len(listings), dropped_count=dropped,
+        vanished_count=len(events), ingested_at=now, contributor_id=contributor_id,
+        client_interface=client.get("interface"), client_season=client.get("season"),
+        addon_version=client.get("addon_version"),
+    ))
+    session.flush()
 
-from sqlalchemy import text
-
-def _rebuild_ohlcv_and_compress(session: Session, faction: str, scan_ts: int):
-    
-    # 1. Build DAILY OHLCV for ALL days currently in scan_snapshots
-    session.execute(text("""
-        INSERT INTO ohlcv_session (
-            bucket_start, item_id, faction, open_price, high_price, 
-            low_price, close_price, median_price, avg_price, volume
-        )
-        SELECT
-            (scan_timestamp / 86400) * 86400 AS bucket_start,
-            item_id,
-            faction,
-            (array_agg(unit_buyout_price ORDER BY scan_timestamp ASC))[1] AS open_price,
-            MAX(unit_buyout_price) AS high_price,
-            MIN(unit_buyout_price) AS low_price,
-            (array_agg(unit_buyout_price ORDER BY scan_timestamp DESC))[1] AS close_price,
-            CAST(percentile_cont(0.5) WITHIN GROUP (ORDER BY unit_buyout_price) AS INTEGER) AS median_price,
-            CAST(AVG(unit_buyout_price) AS INTEGER) AS avg_price,
-            SUM(stack_size) AS volume
-        FROM scan_snapshots
-        WHERE faction = :faction
-        GROUP BY (scan_timestamp / 86400) * 86400, item_id, faction
-        ON CONFLICT (bucket_start, item_id, faction) DO UPDATE SET
-            open_price = EXCLUDED.open_price,
-            high_price = EXCLUDED.high_price,
-            low_price = EXCLUDED.low_price,
-            close_price = EXCLUDED.close_price,
-            median_price = EXCLUDED.median_price,
-            avg_price = EXCLUDED.avg_price,
-            volume = EXCLUDED.volume
-    """), {"faction": faction})
-
-    # 2. Roll up ALL Vanish Events into Daily Volume Summary
-    session.execute(text("""
-        INSERT INTO volume_summary_daily (
-            day_start, item_id, faction, price, units_vanished, events
-        )
-        SELECT
-            (detected_at / 86400) * 86400 AS day_start,
-            item_id,
-            faction,
-            unit_price AS price,
-            SUM(quantity) AS units_vanished,
-            COUNT(*) AS events
-        FROM auction_event_log
-        WHERE faction = :faction
-        GROUP BY (detected_at / 86400) * 86400, item_id, faction, unit_price
-        ON CONFLICT (day_start, item_id, faction, price) DO UPDATE SET
-            units_vanished = EXCLUDED.units_vanished,
-            events = EXCLUDED.events
-    """), {"faction": faction})
-
-    # 3. Compress Daily to Weekly (ONLY after 3 YEARS / 1095 days)
-    bucket_start = (scan_ts // 86400) * 86400
-    cutoff_3_years = bucket_start - (1095 * 86400)
-    
-    session.execute(text("""
-        WITH weekly AS (
-            SELECT
-                (bucket_start / 604800) * 604800 AS week_start,
-                item_id,
-                faction,
-                (array_agg(open_price ORDER BY bucket_start ASC))[1] AS open_price,
-                MAX(high_price) AS high_price,
-                MIN(low_price) AS low_price,
-                (array_agg(close_price ORDER BY bucket_start DESC))[1] AS close_price,
-                CAST(AVG(median_price) AS INTEGER) AS median_price,
-                CAST(AVG(avg_price) AS INTEGER) AS avg_price,
-                SUM(volume) AS volume
-            FROM ohlcv_session
-            WHERE faction = :faction AND bucket_start < :cutoff
-            GROUP BY (bucket_start / 604800) * 604800, item_id, faction
-        )
-        INSERT INTO ohlcv_session (
-            bucket_start, item_id, faction, open_price, high_price, 
-            low_price, close_price, median_price, avg_price, volume
-        )
-        SELECT * FROM weekly
-        ON CONFLICT (bucket_start, item_id, faction) DO UPDATE SET
-            open_price = EXCLUDED.open_price,
-            high_price = EXCLUDED.high_price,
-            low_price = EXCLUDED.low_price,
-            close_price = EXCLUDED.close_price,
-            median_price = EXCLUDED.median_price,
-            avg_price = EXCLUDED.avg_price,
-            volume = EXCLUDED.volume
-    """), {"cutoff": cutoff_3_years, "faction": faction})
-
-    # 4. Delete old daily data that was just rolled into weekly
-    session.execute(text("""
-        DELETE FROM ohlcv_session
-        WHERE faction = :faction 
-          AND bucket_start < :cutoff 
-          AND bucket_start % 604800 != 0
-    """), {"cutoff": cutoff_3_years, "faction": faction})
-
-def ingest_scan(session: Session, scan: dict) -> dict:
-    faction  = scan["faction"]
-    scan_ts  = scan["scan_timestamp"]
-    zone     = scan["zone"]
-    listings = scan["listings"]
-
-    if _already_ingested(session, faction, scan_ts):
-        return {"skipped": True, "faction": faction, "scan_timestamp": scan_ts}
-
-    previous_rows = _load_current_live(session, faction)
-    vanished = _detect_vanished(previous_rows, listings, scan_ts)
-
-    # 1. Log vanished items safely
-    if vanished:
-        _chunked_insert(session, AuctionEventLog, vanished)
-
-    # 2. Delete old live book
-    session.execute(delete(LiveAuctionBook).where(LiveAuctionBook.faction == faction))
-
-    # 3. Bulk insert new live book safely
-    if listings:
-        live_rows = [{"scan_timestamp": scan_ts, "faction": faction, **l} for l in listings]
-        _chunked_insert(session, LiveAuctionBook, live_rows)
-
-    # 4. Append to scan_snapshots safely
-    if listings:
-        snapshots = [
-            {
-                "scan_timestamp": scan_ts,
-                "faction": faction,
-                "item_id": l["item_id"],
-                "item_name": l.get("item_name"),
-                "seller": l.get("seller"),
-                "stack_size": l["stack_size"],
-                "unit_buyout_price": l["unit_buyout_price"],
-                "duration_hours": l.get("duration_hours")
-            } for l in listings
-        ]
-        _chunked_insert(session, ScanSnapshot, snapshots)
-
-        # 5. Upsert dim_items & rebuild OHLCV
-    _upsert_dim_items(session, listings)
-    _rebuild_ohlcv_and_compress(session, faction, scan_ts)
-
-    # 6. CLEANUP: Delete raw scan_snapshots older than today's midnight
-    bucket_start = (scan_ts // 86400) * 86400
-    session.execute(
-        delete(ScanSnapshot).where(ScanSnapshot.scan_timestamp < bucket_start)
-    )
-
-    # 7. CLEANUP: Delete raw events older than 90 days
-    cutoff_events = bucket_start - (90 * 86400)
-    session.execute(
-        delete(AuctionEventLog).where(AuctionEventLog.detected_at < cutoff_events)
-    )
-
-    # 8. Log the scan
-    log = ScanLog(
-        faction=faction,
-        scan_timestamp=scan_ts,
-        zone=zone,
-        listing_count=len(listings),
-        ingested_at=_now_epoch()
-    )
-    session.merge(log)
-    session.commit()
-
-    return {
-        "skipped": False,
-        "faction": faction,
-        "listings": len(listings),
-        "vanished": len(vanished)
-    }
+    kinds = Counter(e["disappearance_type"] for e in events)
+    return {**summary, "skipped": False, "listings": len(listings), "dropped": dropped,
+            "vanished": len(events), "sold": kinds["SOLD"], "relisted": kinds["RELISTED"],
+            "unknown": kinds["UNKNOWN"], "daily_bars": bars}

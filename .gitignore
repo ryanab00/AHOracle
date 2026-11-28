@@ -33,3 +33,5 @@ Thumbs.db
 
 # ── Repomix / packed snapshots ────────────────────────
 repomix-output.xml
+*.db-wal
+*.db-shm
