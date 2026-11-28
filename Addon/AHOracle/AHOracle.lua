@@ -259,6 +259,49 @@ end
 -- =========================================================================
 -- NEW: Category Scan (Bypasses the 8,500 item limit)
 -- =========================================================================
+-- AH categories as { name, filters } (or { name, index } on very old clients).
+-- GetAuctionItemClasses() no longer exists on current Classic Era clients.
+local function CollectFilters(cat, out)
+    if type(cat.filters) == "table" then
+        for _, f in ipairs(cat.filters) do table.insert(out, f) end
+    end
+    if #out == 0 and type(cat.subCategories) == "table" then
+        for _, sub in ipairs(cat.subCategories) do CollectFilters(sub, out) end
+    end
+    return out
+end
+
+local function BuildCategories()
+    local cats = {}
+    -- 1. The default UI's own category tree (Blizzard_AuctionUI, loaded with the AH).
+    if type(AuctionCategories) == "table" then
+        for _, c in ipairs(AuctionCategories) do
+            local filters = CollectFilters(c, {})
+            if #filters > 0 then table.insert(cats, { name = c.name, filters = filters }) end
+        end
+    end
+    -- 2. One category per item class.
+    if #cats == 0 then
+        local classInfo = (C_Item and C_Item.GetItemClassInfo) or GetItemClassInfo
+        if classInfo then
+            for classID = 0, 17 do
+                local name = classInfo(classID)
+                if name and name ~= "" then
+                    table.insert(cats, { name = name, filters = { { classID = classID } } })
+                end
+            end
+        end
+    end
+    -- 3. Very old clients.
+    if #cats == 0 and GetAuctionItemClasses then
+        for i, name in ipairs({ GetAuctionItemClasses() }) do
+            table.insert(cats, { name = name, index = i })
+        end
+    end
+    return cats
+end
+A.BuildCategories = BuildCategories
+
 function A:StartFullScan()
     if scan.active then
         self:Print("A scan is already running.")
@@ -271,8 +314,8 @@ function A:StartFullScan()
         return
     end
 
-    -- Dynamically build the category list from Blizzard's API
-    scan.categories = { GetAuctionItemClasses() }
+    -- Build the category list the way the default AH UI does.
+    scan.categories = BuildCategories()
     if #scan.categories == 0 then
         self:Print("|cffff5555Could not load AH categories.|r")
         return
@@ -301,6 +344,20 @@ function A:StartFullScan()
     self:SelectCategory(1)
 end
 
+-- Query one page of category `index`. Classic Era's QueryAuctionItems takes the
+-- category's filter list (as the default UI passes from AuctionCategories) as
+-- its 9th argument; very old clients took a class index instead.
+local function QueryCategory(index, page)
+    local cat = scan.categories[index]
+    QueryAuctionItems("", nil, nil, page, nil, nil, false, false, cat.filters or cat.index)
+end
+
+local function CategoryName(index)
+    local cat = scan.categories[index]
+    local name = cat and cat.name
+    return (name and name ~= "") and tostring(name) or "Miscellaneous"
+end
+
 function A:SelectCategory(index)
     if index > #scan.categories then
         self:_FinishScan()
@@ -316,17 +373,13 @@ function A:SelectCategory(index)
     scan.lastSentAt = GetTime()
     scan.retries = 0
     
-    local catName = tostring(scan.categories[index])
-    
-    -- Override the name for the last category (Miscellaneous) if needed
-    if index == #scan.categories and catName == "" then catName = "Miscellaneous" end
+    local catName = CategoryName(index)
 
     self.scanDetail = "Scanning: " .. catName
     self.progress = math.floor(((index - 1) / #scan.categories) * 100)
     self:UpdateUI()
 
-    -- Send the query with the specific category index
-    QueryAuctionItems("", nil, nil, 0, nil, nil, false, false, index)
+    QueryCategory(index, 0)
 
     local expected = 0
     C_Timer.After(PAGE_TIMEOUT, function()
@@ -381,8 +434,7 @@ function A:_SendPage()
     scan.lastSentAt  = GetTime()
     scan.retries     = 0
     
-    -- Pass the category index as the 9th argument (filter)
-    QueryAuctionItems("", nil, nil, scan.currentPage, nil, nil, false, false, scan.categoryIndex)
+    QueryCategory(scan.categoryIndex, scan.currentPage)
 
     local expected = scan.pendingPage
     C_Timer.After(PAGE_TIMEOUT, function()
@@ -417,8 +469,7 @@ function A:OnScanPage()
         scan.totalPages = math.max(1, math.ceil(total / PAGE_SIZE))
         scan.totalFound = total
         
-        local catName = tostring(scan.categories[scan.categoryIndex] or "")
-        if catName == "" then catName = "Miscellaneous" end
+        local catName = CategoryName(scan.categoryIndex)
         
         if total > 0 then
             self.scanDetail = string.format("%s: %d listings (%d pages)", 
@@ -468,8 +519,7 @@ function A:OnScanPage()
         else
             scan.pagesReceived = scan.pagesReceived + 1
             
-            local catName = tostring(scan.categories[scan.categoryIndex] or "")
-            if catName == "" then catName = "Miscellaneous" end
+            local catName = CategoryName(scan.categoryIndex)
 
             self.scanDetail = string.format("%s: Page %d/%d", 
                 catName, scan.pagesReceived, scan.totalPages)
