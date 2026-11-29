@@ -208,7 +208,11 @@ local baseSlash = SlashCmdList["AHORACLE"]
 SlashCmdList["AHORACLE"] = function(msg)
     local cmd, rest = strtrim(msg or ""):match("^(%S*)%s*(.-)$")
     cmd = string.lower(cmd or "")
-    if cmd == "tooltip" then
+    if cmd == "scan" then
+        -- /aho scan: fast full-AH scan (category scan during its cooldown)
+        -- /aho scan categories: always scan category by category
+        if string.lower(rest or "") == "categories" then A:StartFullScan() else A:StartScan() end
+    elseif cmd == "tooltip" then
         A.db.settings.showTooltip = not A.db.settings.showTooltip
         A:Print("Tooltip prices " .. (A.db.settings.showTooltip and "on." or "off."))
     elseif cmd == "price" then
@@ -221,7 +225,7 @@ SlashCmdList["AHORACLE"] = function(msg)
                 rest, Money(p.market), Money(p.min), Money(p.avg7), p.sold14, Age(p.day)))
         end
     elseif cmd == "help" then
-        A:Print("/aho - window | /aho tooltip - toggle tooltip prices | /aho price <item link or ID>")
+        A:Print("/aho - window | /aho scan [categories] - scan the AH | /aho tooltip - toggle tooltip prices | /aho price <item link or ID>")
     else
         baseSlash(msg)
     end
