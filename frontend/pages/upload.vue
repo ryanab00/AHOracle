@@ -218,7 +218,7 @@ const statusColor = { accepted: 'var(--up)', skipped: 'var(--ink-2)', rejected: 
           <h3 class="font-semibold">Easiest: the AHOracle Watcher (Windows)<span v-if="watcher.version" class="num text-xs" style="color: var(--ink-2)"> v{{ watcher.version }}</span></h3>
           <p style="color: var(--ink-2)">
             Runs in the system tray and uploads every scan automatically, and keeps the addon's tooltip prices up to date.
-            No Python or account needed.
+            No Python needed.
           </p>
         </div>
         <a :href="watcher.url" class="rounded px-3 py-1.5 text-xs font-bold whitespace-nowrap"

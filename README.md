@@ -1,11 +1,19 @@
 # AH Oracle
 
+[![CI](https://github.com/ryanab00/AHOracle/actions/workflows/ci.yml/badge.svg?branch=prod)](https://github.com/ryanab00/AHOracle/actions/workflows/ci.yml)
+
 An open-source, community-driven auction house data platform for WoW Classic realms.
 A desktop watcher reads the data that AH addons players already use (AHOracle, AuctionDB,
 aux, Auctionator) and contributes it; a FastAPI service serves per-realm market data
 to a Nuxt dashboard and to anyone who wants the API.
 
 **Live:** [ahoracle.vercel.app](https://ahoracle.vercel.app) · API: [ahoracle-api.vercel.app](https://ahoracle-api.vercel.app/docs)
+
+![Market overview: economy indices, movers and watchlist for one realm and faction](docs/screenshots/overview.png)
+
+| Item detail: price history, units sold, order book | Professions: every recipe costed from live prices |
+|---|---|
+| ![Item page](docs/screenshots/item.png) | ![Professions page](docs/screenshots/professions.png) |
 
 ## 🏗️ Architecture
 
