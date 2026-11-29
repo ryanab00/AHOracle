@@ -16,6 +16,7 @@ api/ingest.py for the validated wire format):
 """
 from __future__ import annotations
 
+import json
 import time
 from collections import Counter, defaultdict
 from typing import Iterable
@@ -25,9 +26,9 @@ from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.orm import Session
 
 from .models import (
-    AuctionEventLog, DimItem, ImportLog, LiveAuctionBook, MarketDaily, ScanLog,
+    AuctionEventLog, CapturedRecipe, DimItem, ImportLog, LiveAuctionBook, MarketDaily, ScanLog,
 )
-from .realms import derive_flavor, get_or_create_realm
+from .realms import derive_flavor, get_or_create_realm, link_connected
 
 DAY = 86400
 
@@ -415,7 +416,10 @@ def ingest_scan(session: Session, scan: dict, contributor_id: int | None = None,
     realm = get_or_create_realm(
         session, realm_info["region"], realm_info["name"],
         derive_flavor(client.get("interface"), client.get("season"), client.get("hardcore")),
+        resolve=False,
     )
+    # Connected realms share one AH: file the scan under the cluster's market realm.
+    realm = link_connected(session, realm, realm_info.get("connected"))
     summary = {"realm": f"{realm.region}-{realm.name}", "faction": faction,
                "scan_timestamp": scan_ts, "zone": scan.get("zone")}
 
@@ -474,3 +478,41 @@ def ingest_scan(session: Session, scan: dict, contributor_id: int | None = None,
     return {**summary, "skipped": False, "listings": len(listings), "dropped": dropped,
             "vanished": len(events), "sold": kinds["SOLD"], "relisted": kinds["RELISTED"],
             "unknown": kinds["UNKNOWN"], "daily_bars": bars}
+
+
+# ─── Recipes ─────────────────────────────────────────────────────────────
+
+def ingest_recipes(session: Session, rec: dict, now: int | None = None) -> dict:
+    """Upsert recipes captured from profession windows, per game flavor. Caller commits.
+
+    rec = {"client": {interface, season, hardcore},
+           "recipes": [{name, profession, spell_id, output_item_id, made_min,
+                        made_max, reagents: {item_id: count}, seen_at}, ...]}
+    The newest report of a recipe wins (recipes can change between patches).
+    """
+    now = now or int(time.time())
+    client = rec.get("client") or {}
+    flavor = derive_flavor(client.get("interface"), client.get("season"), client.get("hardcore"))
+    rows = {}
+    for r in rec.get("recipes") or []:
+        key = f"{r['profession']}:{r['name']}"[:160]
+        rows[key] = {
+            "flavor": flavor, "recipe_key": key, "name": r["name"][:120],
+            "profession": r["profession"][:40], "spell_id": r.get("spell_id"),
+            "output_item_id": r.get("output_item_id"),
+            "made_min": max(1, int(r.get("made_min") or 1)),
+            "made_max": max(1, int(r.get("made_max") or r.get("made_min") or 1)),
+            "reagents": json.dumps({str(k): int(v) for k, v in r["reagents"].items()}, sort_keys=True),
+            "interface": int(client.get("interface") or 0),
+            "last_seen": min(int(r.get("seen_at") or now), now),
+        }
+    if not rows:
+        return {"flavor": flavor, "recipes": 0, "new": 0}
+    seen = dict(session.execute(
+        select(CapturedRecipe.recipe_key, CapturedRecipe.first_seen)
+        .where(CapturedRecipe.flavor == flavor, CapturedRecipe.recipe_key.in_(list(rows)))
+    ).all())
+    for key, row in rows.items():
+        row["first_seen"] = seen.get(key, row["last_seen"])
+    bulk_upsert(session, CapturedRecipe, list(rows.values()), ["flavor", "recipe_key"])
+    return {"flavor": flavor, "recipes": len(rows), "new": len(rows) - len(seen)}

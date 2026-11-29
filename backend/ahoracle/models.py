@@ -10,7 +10,7 @@ Storage tiers:
   cold  market_daily        one row per realm/faction/item/day, kept forever
 """
 from sqlalchemy import (
-    BigInteger, Boolean, Float, Index, Integer, String, UniqueConstraint,
+    BigInteger, Boolean, Float, Index, Integer, String, Text, UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -36,6 +36,9 @@ class DimRealm(Base):
     slug:       Mapped[str] = mapped_column(String(64))       # url-safe lowercase name
     flavor:     Mapped[str] = mapped_column(String(20))
     first_seen: Mapped[int] = mapped_column(BigInteger)
+    # Connected realms share one auction house. Every realm in a cluster points
+    # at one "market" realm that holds the cluster's data; NULL = its own market.
+    market_realm_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("region", "slug", name="uq_realm_region_slug"),
@@ -214,3 +217,25 @@ __all__ = [
     "Base", "DimRealm", "DimItem", "Contributor", "LiveAuctionBook",
     "AuctionEventLog", "MarketDaily", "ScanLog", "ImportLog", "FACTIONS",
 ]
+
+
+class CapturedRecipe(Base):
+    """Recipes recorded by the addon from players' profession windows.
+
+    Kept per game flavor, since new game versions (WoW Forever) add and change
+    recipes. `recipe_key` is "<profession>:<recipe name>" as the client shows it.
+    """
+    __tablename__ = "captured_recipes"
+
+    flavor:         Mapped[str] = mapped_column(String(20), primary_key=True)
+    recipe_key:     Mapped[str] = mapped_column(String(160), primary_key=True)
+    name:           Mapped[str] = mapped_column(String(120))
+    profession:     Mapped[str] = mapped_column(String(40))
+    spell_id:       Mapped[int | None] = mapped_column(Integer, nullable=True)
+    output_item_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    made_min:       Mapped[int] = mapped_column(Integer, default=1)
+    made_max:       Mapped[int] = mapped_column(Integer, default=1)
+    reagents:       Mapped[str] = mapped_column(Text)        # JSON {"item_id": count}
+    interface:      Mapped[int] = mapped_column(Integer, default=0)
+    first_seen:     Mapped[int] = mapped_column(BigInteger)
+    last_seen:      Mapped[int] = mapped_column(BigInteger)

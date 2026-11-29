@@ -42,9 +42,9 @@ def get_consumables(
     db: Session = Depends(get_db),
 ):
     """Raid consumables: craft cost from cheapest reagent sources vs. selling price."""
-    by_output = crafting.recipes_by_output()
-    rs = [by_output[i] for i in crafting.CONSUMABLE_IDS if i in by_output]
-    return crafting.price_recipes(db, realm.realm_id, faction, rs, crafts)
+    cat = crafting.catalog(db, realm.flavor)
+    rs = [cat.by_output[i] for i in crafting.CONSUMABLE_IDS if i in cat.by_output]
+    return crafting.price_recipes(db, realm.realm_id, faction, rs, crafts, cat)
 
 
 @router.get("/professions")
@@ -56,12 +56,14 @@ def get_professions(
     db: Session = Depends(get_db),
 ):
     """Every recipe of one profession that makes an item, priced for this realm/faction."""
-    if profession not in crafting.professions():
-        raise HTTPException(404, f"Unknown profession; one of {crafting.professions()}")
-    rs = sorted((r for r in crafting.recipes().values() if r["profession"] == profession),
+    cat = crafting.catalog(db, realm.flavor)
+    if profession not in cat.professions():
+        raise HTTPException(404, f"Unknown profession; one of {cat.professions()}")
+    rs = sorted((r for r in cat.recipes.values() if r["profession"] == profession),
                 key=lambda r: (r["skill"], r["name"]))
-    return {"professions": crafting.professions(),
-            "recipes": crafting.price_recipes(db, realm.realm_id, faction, rs, crafts)}
+    return {"professions": cat.professions(),
+            "recorded": sum(1 for r in cat.recipes.values() if r.get("captured")),
+            "recipes": crafting.price_recipes(db, realm.realm_id, faction, rs, crafts, cat)}
 
 
 @router.get("/arbitrage")
@@ -134,10 +136,18 @@ def list_realms(db: Session = Depends(get_db)):
                func.count()).group_by(ScanLog.realm_id, ScanLog.faction)
     ):
         last[realm_id][faction] = {"last_scan": int(ts), "scans": int(n)}
+    realms = list(db.scalars(select(DimRealm).order_by(DimRealm.region, DimRealm.name)))
+    members: dict[int, list[str]] = defaultdict(list)
+    for r in realms:
+        if r.market_realm_id:
+            members[r.market_realm_id].append(r.name)
     out = []
-    for r in db.scalars(select(DimRealm).order_by(DimRealm.region, DimRealm.name)):
+    for r in realms:
+        if r.market_realm_id:
+            continue  # a connected realm: listed under its cluster's market realm
         factions = last.get(r.realm_id, {})
-        out.append({**_realm_json(r), "factions": factions,
+        out.append({**_realm_json(r), "connected": sorted(members.get(r.realm_id, [])),
+                    "factions": factions,
                     "last_scan": max((f["last_scan"] for f in factions.values()), default=0)})
     out.sort(key=lambda x: x["last_scan"], reverse=True)
     return out

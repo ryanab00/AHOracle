@@ -4,7 +4,7 @@ local A = _G.AHOracle or {}
 _G.AHOracle = A
 
 A.name    = "AHOracle"
-A.version = "1.4.0"
+A.version = "1.5.0"
 
 A.STATE = { IDLE = 0, SCANNING = 1, COMPLETE = 2 }
 
@@ -69,6 +69,19 @@ function A:ClientInfo()
     return tonumber(interface) or 0, season, hardcore
 end
 
+-- Realms that share this realm's auction house (a connected-realm cluster).
+-- GetAutoCompleteRealms() lists them on clients that have connected realms;
+-- empty otherwise.
+function A:ConnectedRealms()
+    if not GetAutoCompleteRealms then return {} end
+    local ok, a, b = pcall(GetAutoCompleteRealms)
+    if not ok then return {} end
+    local list = type(a) == "table" and a or type(b) == "table" and b or {}
+    local out = {}
+    for _, r in ipairs(list) do out[#out + 1] = tostring(r) end
+    return out
+end
+
 -- Saved scans are keyed "<realm>|<faction>" so one account can scan many realms.
 function A:ScanKey(faction)
     return self:RealmName() .. "|" .. tostring(faction)
@@ -92,6 +105,7 @@ local function Defaults()
         version = 2,
         scans = {},   -- ["<realm>|<faction>"] = scan
         fragments = {},  -- ["<realm>|<faction>"] = { realm, region, listings, last_updated }
+        recipes = {},    -- ["<interface>|<season>"] = { list = { [key] = recipe } } (Recipes.lua)
         settings = {
             passiveScan         = true,
             autoOpen            = true,
@@ -124,6 +138,8 @@ function A:InitDB()
         end
         AHOracleDB.version = 2
     end
+
+    if type(AHOracleDB.recipes) ~= "table" then AHOracleDB.recipes = d.recipes end
 
     if type(AHOracleDB.settings) ~= "table" then AHOracleDB.settings = d.settings end
     for k, v in pairs(d.settings) do
@@ -698,6 +714,7 @@ function A:_FinishScan()
         interface      = interface,
         season         = season,
         hardcore       = hardcore,
+        connected      = self:ConnectedRealms(),
         addon_version  = self.version,
         zone           = tostring(scan.zone),
         listings       = scan.listings,

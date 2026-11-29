@@ -70,6 +70,7 @@ const SOURCE_STYLE = {
               <NuxtLink :to="`/item/${r.output_item_id}`" class="hover:underline" @click.stop>{{ r.output_name }}</NuxtLink>
               <span v-if="r.units > 1" class="num ml-1 text-xs" style="color: var(--ink-2)">×{{ r.units }}</span>
               <span v-if="showProfession" class="ml-2 text-xs" style="color: var(--ink-2)">{{ r.profession }}</span>
+              <span v-if="r.recorded" class="ml-2 rounded px-1 text-[10px]" style="border: 1px solid var(--hairline); color: var(--accent)" title="Recipe recorded in game by AHOracle players">recorded</span>
               <span v-if="r.missing.length" class="ml-2 text-xs" style="color: var(--down)" :title="`No price for: ${r.missing.join(', ')}`">⚠ unpriced reagent</span>
               <span v-else-if="r.estimated.length" class="ml-2 text-xs" style="color: var(--accent)" :title="`Short supply, estimated: ${r.estimated.join(', ')}`">≈ estimate</span>
             </td>

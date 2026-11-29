@@ -8,6 +8,10 @@ priced at its cheapest source:
   Vendor  approximate vendor price (data/vendor_prices.json)
   Craft   recursively, when the reagent is itself craftable (e.g. Stonescale Oil)
 
+Recipes players record in game (the addon reads profession windows; see
+CapturedRecipe) are merged in per game flavor and win over the bundled data,
+which is how new game versions like WoW Forever get their recipes.
+
 A recipe is always priced as far as the data allows: reagents that can't be
 priced are listed in `missing` instead of zeroing the whole recipe.
 """
@@ -22,7 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import market
-from .models import LiveAuctionBook, MarketDaily
+from .models import CapturedRecipe, LiveAuctionBook, MarketDaily
 from .sources.luasv import _Parser
 
 DATA = Path(__file__).resolve().parent.parent / "data" / "professions"
@@ -84,10 +88,57 @@ def recipes() -> dict[int, dict]:
 
 @lru_cache(maxsize=1)
 def recipes_by_output() -> dict[int, dict]:
-    by_output = {}
-    for r in sorted(recipes().values(), key=lambda r: r["skill"]):
-        by_output.setdefault(r["output_item_id"], r)
-    return by_output
+    return Catalog(recipes()).by_output
+
+
+# Flavors the bundled (original Classic) recipe data applies to.
+BUNDLED_FLAVORS = {"era", "hardcore", "sod", "anniversary", "forever", "unknown"}
+
+
+class Catalog:
+    """The recipes known for one game flavor."""
+
+    def __init__(self, recipes: dict[int, dict]):
+        self.recipes = recipes
+        self.by_output: dict[int, dict] = {}
+        # Prefer recorded recipes, then the lowest-skill recipe for an item.
+        for r in sorted(recipes.values(), key=lambda r: (not r.get("captured"), r["skill"])):
+            self.by_output.setdefault(r["output_item_id"], r)
+
+    def professions(self) -> list[str]:
+        return sorted({r["profession"] for r in self.recipes.values()})
+
+
+def _synthetic_id(key: str) -> int:
+    import zlib
+    return -(zlib.crc32(key.encode("utf-8")) & 0x7FFFFFFF)  # negative: no real spell id
+
+
+def catalog(session: Session, flavor: str | None) -> Catalog:
+    """Bundled recipes (where they apply) merged with recipes recorded for `flavor`.
+
+    A recorded recipe replaces the bundled one with the same profession and
+    name, or the same profession and output item (recipes change between
+    game versions). Recorded recipes that make no item (enchants) are skipped.
+    """
+    base = recipes() if (flavor or "unknown") in BUNDLED_FLAVORS else {}
+    merged = dict(base)
+    by_key = {(r["profession"], r["name"]): sid for sid, r in base.items()}
+    by_out = {(r["profession"], r["output_item_id"]): sid for sid, r in base.items()}
+    for row in session.scalars(select(CapturedRecipe).where(CapturedRecipe.flavor == (flavor or "unknown"))):
+        if not row.output_item_id:
+            continue
+        old = by_key.get((row.profession, row.name)) or by_out.get((row.profession, row.output_item_id))
+        bundled = merged.pop(old, None) if old is not None else None
+        sid = row.spell_id or (bundled or {}).get("spell_id") or _synthetic_id(row.recipe_key)
+        merged[sid] = {
+            "spell_id": sid, "name": row.name, "profession": row.profession,
+            "output_item_id": int(row.output_item_id), "output_qty": max(1, row.made_min),
+            "reagents": {int(k): int(v) for k, v in json.loads(row.reagents).items()},
+            "skill": (bundled or {}).get("skill", 0), "captured": True,
+            "last_seen": row.last_seen,
+        }
+    return Catalog(merged)
 
 
 @lru_cache(maxsize=1)
@@ -104,8 +155,9 @@ def professions() -> list[str]:
 class Book:
     """One faction's latest order book, plus each item's recent market price."""
 
-    def __init__(self, session: Session, realm_id: int, faction: str):
+    def __init__(self, session: Session, realm_id: int, faction: str, catalog: Catalog | None = None):
         self.faction = faction
+        self.catalog = catalog or Catalog(recipes())
         self.listings: dict[int, list[tuple[int, int]]] = {}
         for item_id, price, stack in session.execute(
             select(LiveAuctionBook.item_id, LiveAuctionBook.unit_buyout_price, LiveAuctionBook.stack_size)
@@ -159,7 +211,7 @@ def cheapest(item_id: int, qty: int, book: Book, depth: int = 0, path: frozenset
     ah = book.buy(item_id, qty)
     if ah is not None:
         options.append({"source": "AH", "cost": ah})
-    recipe = recipes_by_output().get(item_id)
+    recipe = book.catalog.by_output.get(item_id)
     if recipe and depth < MAX_DEPTH and item_id not in path:
         crafts = -(-qty // recipe["output_qty"])
         total, ok = 0, True
@@ -211,6 +263,7 @@ def price_recipe(recipe: dict, crafts: int, book: Book, names: dict[int, str]) -
     profit = revenue - cost if (revenue is not None and complete) else None
     return {
         "spell_id": recipe["spell_id"], "name": recipe["name"], "profession": recipe["profession"],
+        "recorded": bool(recipe.get("captured")),
         "skill": recipe["skill"], "output_item_id": out_id,
         "output_name": names.get(out_id, recipe["name"]), "crafts": crafts, "units": units,
         "craft_cost": cost if complete else None, "partial_cost": cost if not complete else None,
@@ -223,8 +276,9 @@ def price_recipe(recipe: dict, crafts: int, book: Book, names: dict[int, str]) -
     }
 
 
-def price_recipes(session: Session, realm_id: int, faction: str, rs: list[dict], crafts: int = 1) -> list[dict]:
-    book = Book(session, realm_id, faction)
+def price_recipes(session: Session, realm_id: int, faction: str, rs: list[dict], crafts: int = 1,
+                  catalog: Catalog | None = None) -> list[dict]:
+    book = Book(session, realm_id, faction, catalog)
     ids = {r["output_item_id"] for r in rs} | {i for r in rs for i in r["reagents"]}
     names = market.item_names(session, ids)
     for r in rs:  # recipe names are better than "Item #123" for outputs never seen on the AH

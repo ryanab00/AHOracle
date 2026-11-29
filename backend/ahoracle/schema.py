@@ -13,6 +13,7 @@ from .models import Base
 # (table, column, DDL type + default) — additive only.
 _ADDED_COLUMNS = [
     ("market_daily", "source", "VARCHAR(24) DEFAULT 'scan'"),
+    ("dim_realms", "market_realm_id", "INTEGER"),
 ]
 
 

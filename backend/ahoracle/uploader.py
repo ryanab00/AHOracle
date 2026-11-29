@@ -45,6 +45,8 @@ def load_records(paths: list[Path], ctx: Context) -> list[dict]:
 
 
 def _reject_unknown_region(rec: dict) -> dict | None:
+    if "realm" not in rec:
+        return None  # recipes are per game version, not per realm
     if normalize_region(rec["realm"]["region"]) == "??":
         return {"realm": rec["realm"]["name"], "faction": rec["faction"], "status": "rejected",
                 "reason": "unknown region (set --region, e.g. US)", "file": rec.get("_file")}
@@ -57,15 +59,19 @@ def ingest_local(records: list[dict], db_url: str | None = None) -> list[dict]:
     results = []
     # Price points first so a same-day scan in this batch takes precedence;
     # scans oldest first so each one diffs against the one before it.
+    recipes = [r for r in records if r["kind"] == "recipes"]
     prices = [r for r in records if r["kind"] == "prices"]
     scans = sorted((r for r in records if r["kind"] == "scan"), key=lambda s: s["scan_timestamp"])
-    for rec in prices + scans:
+    for rec in recipes + prices + scans:
         bad = _reject_unknown_region(rec)
         if bad:
             results.append(bad)
             continue
         with Session(engine) as session:
-            if rec["kind"] == "prices":
+            if rec["kind"] == "recipes":
+                r = pipeline.ingest_recipes(session, rec)
+                r["status"] = "accepted"
+            elif rec["kind"] == "prices":
                 r = pipeline.ingest_prices(session, rec)
                 r["status"] = "accepted"
             else:
@@ -102,8 +108,11 @@ def _post(url: str, api_key: str, body: dict, timeout: int) -> list[dict]:
 def upload(records: list[dict], api_url: str, api_key: str, timeout: int = 120) -> list[dict]:
     url = api_url.rstrip("/") + "/v1/ingest"
     results = []
+    recipes = [r for r in records if r["kind"] == "recipes"]
     prices = [r for r in records if r["kind"] == "prices"]
     scans = sorted((r for r in records if r["kind"] == "scan"), key=lambda s: s["scan_timestamp"])
+    for i in range(0, len(recipes), 4):
+        results += _post(url, api_key, {"recipes": [_wire(r) for r in recipes[i:i + 4]]}, timeout)
     for i in range(0, len(prices), PRICE_BATCHES_PER_REQUEST):
         results += _post(url, api_key, {"prices": [_wire(r) for r in prices[i:i + PRICE_BATCHES_PER_REQUEST]]}, timeout)
     for i in range(0, len(scans), SCANS_PER_REQUEST):
@@ -133,6 +142,8 @@ def _day(ts) -> str:
 
 
 def format_result(r: dict) -> str:
+    if r.get("kind") == "recipes":
+        return f"{'recipes (' + str(r.get('flavor')) + ')':<30} {r.get('recipes', 0):>6} recipes, {r.get('new', 0)} new"
     where = f"{r.get('realm', '?'):<20} {r.get('faction', '?'):<9}"
     if r.get("status") != "accepted":
         return f"{where} {r.get('status')}: {r.get('reason')}"

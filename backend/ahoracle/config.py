@@ -70,7 +70,7 @@ WOW_INSTALL_HINTS = [
     "~/Games/World of Warcraft",
 ]
 
-CLIENT_FOLDERS = ["_classic_era_", "_anniversary_", "_classic_", "_classic_ptr_"]
+CLIENT_FOLDERS = ["_classic_era_", "_anniversary_", "_forever_", "_classic_", "_classic_ptr_"]
 
 
 def _sv_dirs_under(base: Path) -> list[Path]:

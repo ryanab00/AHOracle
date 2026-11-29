@@ -86,3 +86,27 @@ def test_ingest_price_points():
 def test_unknown_realm_404():
     with TestClient(app) as c:
         assert c.get("/auctions", params={"realm": "no-such-realm"}).status_code == 404
+
+
+def test_ingest_recipes_and_connected_realms():
+    with TestClient(app) as c:
+        key = _key("recipes")
+        now = int(time.time())
+        scan = make_scan(now - 60, [(13463, "A", 20, 100, 4)], realm="Skyhold")
+        scan["realm"]["connected"] = ["Cloudrest"]
+        body = {
+            "scans": [scan],
+            "recipes": [{"client": {"interface": 16001, "season": 0},
+                         "recipes": [{"name": "Skyborne Tonic", "profession": "Alchemy",
+                                      "output_item_id": 990010, "reagents": {"13463": 2}}]}],
+        }
+        r = c.post("/v1/ingest", json=body, headers={"X-API-Key": key})
+        assert r.status_code == 200, r.text
+        res = r.json()["results"]
+        assert res[0] == {"flavor": "forever", "recipes": 1, "new": 1, "kind": "recipes", "status": "accepted"}
+        assert res[1]["status"] == "accepted"
+        realms = {x["slug"]: x for x in c.get("/realms").json()}
+        assert realms["skyhold"]["connected"] == ["Cloudrest"] and "cloudrest" not in realms
+
+        bad = {"recipes": [{"recipes": [{"name": "x", "profession": "y", "reagents": {"1": 0}}]}]}
+        assert c.post("/v1/ingest", json=bad, headers={"X-API-Key": key}).status_code == 422

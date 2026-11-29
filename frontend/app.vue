@@ -27,7 +27,13 @@ const links = [
   { to: '/arbitrage', code: 'ARB', label: 'Arbitrage' },
 ]
 
-const flavorLabel = { era: 'Era', hardcore: 'Hardcore', sod: 'SoD', anniversary: 'Anniversary', tbc: 'TBC' }
+const flavorLabel = { forever: 'Forever', era: 'Era', hardcore: 'Hardcore', sod: 'SoD', anniversary: 'Anniversary', tbc: 'TBC', unknown: 'Other' }
+// Realms grouped by game type for the realm picker; connected realms appear as one entry.
+const realmGroups = computed(() => {
+  const groups = {}
+  for (const r of realmStore.realms) (groups[r.flavor] ||= []).push(r)
+  return Object.keys(flavorLabel).filter((f) => groups[f]).map((f) => ({ label: flavorLabel[f], realms: groups[f] }))
+})
 
 // Now holds an object like { Horde: 16999999, Alliance: 16999998 }
 const scanTimes = ref({ Horde: 0, Alliance: 0, Neutral: 0 })
@@ -70,9 +76,11 @@ watch(() => realmStore.key, loadScanTimes)
             v-if="realmStore.realms.length" v-model="realmValue" aria-label="Realm"
             class="num rounded px-2 py-1 text-xs" style="background: var(--panel); border: 1px solid var(--hairline); color: var(--ink)"
           >
-            <option v-for="r in realmStore.realms" :key="`${r.region}-${r.slug}`" :value="`${r.region}-${r.slug}`">
-              {{ r.region }} · {{ r.name }}{{ flavorLabel[r.flavor] ? ` (${flavorLabel[r.flavor]})` : '' }}
-            </option>
+            <optgroup v-for="g in realmGroups" :key="g.label" :label="g.label">
+              <option v-for="r in g.realms" :key="`${r.region}-${r.slug}`" :value="`${r.region}-${r.slug}`">
+                {{ r.region }} · {{ r.name }}{{ r.connected?.length ? ` +${r.connected.length} connected` : '' }}
+              </option>
+            </optgroup>
           </select>
           <span v-else-if="realmStore.loaded" class="text-xs" style="color: var(--ink-2)">No realms yet</span>
 

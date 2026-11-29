@@ -8,7 +8,14 @@
                                       unit_buyout_price, time_left}, ... } } },
         fragments = { ["<Realm>|<Faction>"] = { listings = { {item_id, stack_size,
                         unit_buyout_price, observed_at}, ... } } },
+        recipes   = { ["<interface>|<season>"] = { interface, season, hardcore,
+                        list = { ["<profession>:<name>"] = { name, profession, spell_id,
+                        output_item_id, made_min, made_max, reagents = {{id, count}, ...},
+                        seen_at } } } },
     }
+
+Scans also carry `connected`, the realms sharing that AH (connected realms).
+Recipes (read from profession windows) become Recipes records.
 
 Full scans become FullScan records. Fragments (listings captured while the
 player browses) become PricePoints. Version 1 files keyed both by faction only,
@@ -19,6 +26,39 @@ from __future__ import annotations
 from typing import Iterator
 
 from .base import FACTIONS, Context, Source, clean_listing, price_record, realm_dict
+
+
+def clean_recipe(r) -> dict | None:
+    """Normalize one captured recipe; None if it can't be used."""
+    if not isinstance(r, dict) or not r.get("name") or not r.get("profession"):
+        return None
+    reagents = {}
+    for pair in r.get("reagents") or []:
+        try:
+            item_id, count = int(pair[0]), int(pair[1])
+        except (TypeError, ValueError, KeyError, IndexError):
+            return None
+        if not (0 < item_id <= 10_000_000 and 0 < count <= 1000):
+            return None
+        reagents[item_id] = reagents.get(item_id, 0) + count
+    if not reagents:
+        return None
+
+    def num(k, lo, hi):
+        try:
+            v = int(r.get(k))
+        except (TypeError, ValueError):
+            return None
+        return v if lo <= v <= hi else None
+
+    return {
+        "name": str(r["name"])[:120], "profession": str(r["profession"])[:40],
+        "spell_id": num("spell_id", 1, 10_000_000),
+        "output_item_id": num("output_item_id", 1, 10_000_000),
+        "made_min": num("made_min", 1, 1000) or 1,
+        "made_max": num("made_max", 1, 1000) or num("made_min", 1, 1000) or 1,
+        "reagents": reagents, "seen_at": num("seen_at", 0, 10**10) or 0,
+    }
 
 
 def _realm_for(key: str, scan: dict, ctx: Context) -> tuple[str | None, str | None]:
@@ -47,9 +87,13 @@ class AHOracleSource(Source):
             ts = int(scan.get("scan_timestamp") or 0)
             if not realm or ts <= 0:
                 continue
+            realm_info = realm_dict(realm, ctx, scan.get("region"))
+            connected = [n for n in scan.get("connected") or [] if isinstance(n, str)][:50]
+            if connected:
+                realm_info["connected"] = connected
             yield {
                 "kind": "scan",
-                "realm": realm_dict(realm, ctx, scan.get("region")),
+                "realm": realm_info,
                 "client": {
                     "interface": scan.get("interface"),
                     "season": scan.get("season"),
@@ -77,3 +121,15 @@ class AHOracleSource(Source):
             )
             if rec:
                 yield rec
+
+        for bucket in (db.get("recipes") or {}).values():
+            if not isinstance(bucket, dict):
+                continue
+            recipes = [c for c in map(clean_recipe, (bucket.get("list") or {}).values()) if c]
+            if recipes:
+                yield {
+                    "kind": "recipes",
+                    "client": {"interface": bucket.get("interface"), "season": bucket.get("season"),
+                               "hardcore": bool(bucket.get("hardcore"))},
+                    "recipes": recipes,
+                }

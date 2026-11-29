@@ -23,7 +23,11 @@ SEASON_FLAVOR = {
     12: "anniversary",  # Fresh Hardcore (Anniversary)
 }
 
-FLAVORS = {"era", "hardcore", "sod", "anniversary", "tbc", "unknown"}
+FLAVORS = {"era", "hardcore", "sod", "anniversary", "forever", "tbc", "unknown"}
+
+# WoW Forever is patch 1.60.x. Interface numbers follow the patch number
+# (1.15.9 -> 11509; Forever 1.60.1 -> 16001), so Forever reports 160xx.
+FOREVER_INTERFACE = range(16000, 20000)
 
 
 def slugify(name: str) -> str:
@@ -45,6 +49,8 @@ def derive_flavor(interface: int | None, season: int | None, hardcore: bool | No
     iface = int(interface or 0)
     if 20000 <= iface < 30000:
         return "tbc"
+    if iface in FOREVER_INTERFACE:
+        return "forever"
     if season and int(season) in SEASON_FLAVOR:
         return SEASON_FLAVOR[int(season)]
     if hardcore:
@@ -54,7 +60,45 @@ def derive_flavor(interface: int | None, season: int | None, hardcore: bool | No
     return "unknown"
 
 
-def get_or_create_realm(session: Session, region: str, name: str, flavor: str) -> DimRealm:
+def market_realm(session: Session, realm: DimRealm) -> DimRealm:
+    """The realm whose rows hold this realm's auction house data."""
+    if realm.market_realm_id and realm.market_realm_id != realm.realm_id:
+        return session.get(DimRealm, realm.market_realm_id) or realm
+    return realm
+
+
+def link_connected(session: Session, realm: DimRealm, connected: list[str] | None) -> DimRealm:
+    """Join `realm` and the realms connected to it into one market; return the market realm.
+
+    The market realm is one that already is a cluster's market, else the
+    oldest realm in the group (the one most likely to have history). Connected
+    realms not seen before are created so a later scan from them lands in the
+    same market.
+    """
+    names = {str(n).strip() for n in (connected or []) if str(n).strip()} - {realm.name}
+    if not names:
+        return market_realm(session, realm)
+    group = [realm] + [get_or_create_realm(session, realm.region, n, realm.flavor, resolve=False)
+                       for n in sorted(names)]
+    markets = [market_realm(session, r) for r in group]
+    existing = [m for m, r in zip(markets, group) if m.realm_id != r.realm_id]
+    market = min(existing or group, key=lambda r: r.realm_id)
+    for r in group:
+        r.market_realm_id = None if r.realm_id == market.realm_id else market.realm_id
+    session.flush()
+    return market
+
+
+def cluster_names(session: Session, market: DimRealm) -> list[str]:
+    """Names of the realms that share `market`'s auction house (including itself)."""
+    rows = session.scalars(select(DimRealm.name).where(DimRealm.market_realm_id == market.realm_id))
+    return sorted({market.name, *rows})
+
+
+def get_or_create_realm(session: Session, region: str, name: str, flavor: str,
+                        resolve: bool = True) -> DimRealm:
+    """The realm row for region+name. With `resolve`, a connected realm returns
+    its cluster's market realm, which is where its data belongs."""
     region = normalize_region(region)
     slug = slugify(name)
     realm = session.scalar(
@@ -67,7 +111,7 @@ def get_or_create_realm(session: Session, region: str, name: str, flavor: str) -
         session.flush()  # assign realm_id
     elif realm.flavor == "unknown" and flavor != "unknown":
         realm.flavor = flavor
-    return realm
+    return market_realm(session, realm) if resolve else realm
 
 
 def find_realm(session: Session, region: str | None, slug: str | None) -> DimRealm | None:
@@ -78,4 +122,4 @@ def find_realm(session: Session, region: str | None, slug: str | None) -> DimRea
     if region:
         stmt = stmt.where(DimRealm.region == normalize_region(region))
     rows = list(session.scalars(stmt))
-    return rows[0] if len(rows) == 1 else None
+    return market_realm(session, rows[0]) if len(rows) == 1 else None

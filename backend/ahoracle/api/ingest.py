@@ -1,6 +1,7 @@
 """POST /v1/ingest — authenticated scan upload for contributors.
 
-Request:  JSON body `IngestRequest` (full `scans` and/or daily `prices`),
+Request:  JSON body `IngestRequest` (full `scans`, daily `prices` and/or
+          captured `recipes`),
           optionally gzip-compressed
           (Content-Encoding: gzip). Header `X-API-Key: aho_...`.
 Response: one result per scan (accepted / skipped / rejected + reason).
@@ -20,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from ..auth import contributor_for_key
 from ..models import ImportLog, ScanLog
-from ..pipeline import ingest_prices, ingest_scan
+from ..pipeline import ingest_prices, ingest_recipes, ingest_scan
 from ..realms import normalize_region
 from .deps import get_db
 
@@ -46,6 +47,8 @@ class ListingIn(BaseModel):
 class RealmIn(BaseModel):
     region: str = Field(min_length=1, max_length=4)
     name: str = Field(min_length=1, max_length=64)
+    # Realms sharing this realm's auction house (connected realms).
+    connected: list[str] = Field(default=[], max_length=50)
 
 
 class ClientIn(BaseModel):
@@ -79,14 +82,38 @@ class PricesIn(BaseModel):
     observations: list[PriceObservationIn] = Field(min_length=1, max_length=200_000)
 
 
+class RecipeIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    profession: str = Field(min_length=1, max_length=40)
+    spell_id: int | None = Field(default=None, ge=1, le=10_000_000)
+    output_item_id: int | None = Field(default=None, ge=1, le=10_000_000)
+    made_min: int = Field(default=1, ge=1, le=1000)
+    made_max: int = Field(default=1, ge=1, le=1000)
+    reagents: dict[int, int] = Field(min_length=1, max_length=20)
+    seen_at: int = 0
+
+    @model_validator(mode="after")
+    def _reagents_valid(self):
+        if any(not (0 < k <= 10_000_000 and 0 < v <= 1000) for k, v in self.reagents.items()):
+            raise ValueError("reagent item ids and counts out of range")
+        return self
+
+
+class RecipesIn(BaseModel):
+    """Recipes read from players' profession windows, for one game client version."""
+    client: ClientIn = ClientIn()
+    recipes: list[RecipeIn] = Field(min_length=1, max_length=5000)
+
+
 class IngestRequest(BaseModel):
     scans: list[ScanIn] = Field(default=[], max_length=6)
     prices: list[PricesIn] = Field(default=[], max_length=10)
+    recipes: list[RecipesIn] = Field(default=[], max_length=4)
 
     @model_validator(mode="after")
     def _not_empty(self):
-        if not self.scans and not self.prices:
-            raise ValueError("send at least one of `scans` or `prices`")
+        if not self.scans and not self.prices and not self.recipes:
+            raise ValueError("send at least one of `scans`, `prices` or `recipes`")
         return self
 
 
@@ -137,6 +164,11 @@ async def ingest(
         raise HTTPException(429, f"Rate limit: {MAX_PRICE_BATCHES_PER_HOUR} price batches per hour")
 
     results = []
+    for batch in payload.recipes:
+        r = ingest_recipes(db, batch.model_dump(), now=now)
+        results.append({**r, "kind": "recipes", "status": "accepted"})
+        db.commit()
+
     for batch in payload.prices:
         if normalize_region(batch.realm.region) == "??":
             results.append({"faction": batch.faction, "realm": batch.realm.name, "source": batch.source,

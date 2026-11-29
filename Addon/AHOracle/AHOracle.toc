@@ -1,11 +1,12 @@
-## Interface: 11507
+## Interface: 11509, 16001
 ## Title: AHOracle
 ## Notes: Open-source auction house data: crowdsourced scans, tooltip prices, scan suggestions
 ## Author: AHOracle contributors
-## Version: 1.4.0
+## Version: 1.5.0
 ## SavedVariables: AHOracleDB
 ## X-Category: Auction
 
 AHOracle_Data.lua
 AHOracle.lua
 Prices.lua
+Recipes.lua

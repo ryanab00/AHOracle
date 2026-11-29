@@ -281,12 +281,13 @@ def build_tools(ctx: ToolContext) -> list:
             from .. import crafting
             f = _faction(faction or ctx.default_faction)
             n = max(1, min(int(quantity), 1000))
-            recipe = crafting.recipes_by_output().get(int(item_id))
+            cat = crafting.catalog(s, ctx.realm.flavor)
+            recipe = cat.by_output.get(int(item_id))
             if recipe is None:
                 raise ToolError("No recipe makes that item, so its craft cost can't be computed.")
             crafts = -(-n // recipe["output_qty"])
-            [r] = crafting.price_recipes(s, realm_id, f, [recipe], crafts)
-            buy_cost = crafting.Book(s, realm_id, f).buy(int(item_id), r["units"])
+            [r] = crafting.price_recipes(s, realm_id, f, [recipe], crafts, cat)
+            buy_cost = crafting.Book(s, realm_id, f, cat).buy(int(item_id), r["units"])
             craft_unit = r["unit_cost"]
             buy_unit = buy_cost / r["units"] if buy_cost is not None else None
             cheaper = None

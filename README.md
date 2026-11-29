@@ -120,6 +120,21 @@ The web UI is built like a market terminal:
 - **Watchlists**: multiple named lists with ask, 1d/7d change and 30-day sparklines
   (saved in the browser for now).
 
+## 🌍 Realms, game versions and recipes
+
+- **Any realm, any Classic version.** Every scan records its realm, region and client, so
+  data from Era, Anniversary/Hardcore and **WoW Forever** (patch 1.60, interface 16001) is kept
+  apart. The realm picker groups realms by game version.
+- **Connected realms.** Scans carry the realms that share that auction house
+  (`GetAutoCompleteRealms`). Every realm in a cluster points at one market realm, so a scan from
+  any of them lands in the same market (`dim_realms.market_realm_id`).
+- **Recipes recorded in game.** Opening a profession window records its recipes (`Recipes.lua`).
+  The watcher uploads them, and they're stored per game version (`captured_recipes`). They
+  replace the bundled Classic recipe data where they differ, which is how new WoW Forever
+  recipes get crafting costs without anyone maintaining a database. They're marked *recorded*
+  on the site.
+- **Passive collection.** Browsing the AH saves the prices you see between full scans.
+
 ## 🤖 The analyst (Claude)
 
 `ASK <question>` in the command bar, or the **Analyst** page, answers questions like
