@@ -4,7 +4,9 @@ Request:  JSON body `IngestRequest` (full `scans`, daily `prices` and/or
           captured `recipes`),
           optionally gzip-compressed
           (Content-Encoding: gzip). Header `X-API-Key: aho_...`.
-          The key is optional: without one, uploads are anonymous and limited per IP.
+          Keys come from signing in on the site (Discord / Battle.net) or
+          `cli.py create-key`. Without one, the upload is anonymous and limited
+          per IP, if the server allows that (see oauth.keyless_uploads_allowed).
 Response: one result per scan (accepted / skipped / rejected + reason).
 
 POST /v1/upload: the same, from a raw SavedVariables file (the website's upload page).
@@ -27,6 +29,7 @@ from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from .. import oauth
 from ..auth import contributor_for_key
 from ..models import Contributor, ImportLog, ScanLog
 from ..pipeline import ingest_prices, ingest_recipes, ingest_scan
@@ -141,7 +144,9 @@ async def _read_body(request: Request) -> bytes:
 
 # ─── Contributors and limits ─────────────────────────────────────────────
 # A valid X-API-Key identifies a contributor (per-contributor hourly limits).
-# No key is fine too: the upload counts as "anonymous", limited per IP address.
+# Without a key the upload counts as "anonymous", limited per IP address, but
+# only while keyless uploads are allowed (by default, until a sign-in service
+# is configured).
 # Bad data is handled the same either way (outlier filtering in the pipeline).
 
 ANONYMOUS = "anonymous"
@@ -192,8 +197,12 @@ def resolve_contributor(db: Session, request: Request, api_key: str | None) -> t
     if api_key:
         c = contributor_for_key(db, api_key)
         if c is None:
-            raise HTTPException(401, "Invalid X-API-Key (leave it out to upload anonymously)")
+            raise HTTPException(401, "Invalid or revoked upload key. Sign in again on the Upload page "
+                                     f"({oauth.site_url()}/upload) to get a new one.")
         return c, True
+    if not oauth.keyless_uploads_allowed():
+        raise HTTPException(401, f"Uploads need an account: sign in on {oauth.site_url()}/upload "
+                                 "(Discord or Battle.net). For the watcher, create an upload key there.")
     if not upload_limiter.check(client_ip(request), KEYLESS_UPLOADS_PER_IP_PER_HOUR):
         raise HTTPException(429, f"Limit of {KEYLESS_UPLOADS_PER_IP_PER_HOUR} uploads per hour "
                                  "without an API key; try again later.")

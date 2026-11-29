@@ -67,6 +67,21 @@ class Contributor(Base):
     scans_accepted: Mapped[int] = mapped_column(Integer, default=0)
     scans_rejected: Mapped[int] = mapped_column(Integer, default=0)
     listings_dropped: Mapped[int] = mapped_column(Integer, default=0)  # failed outlier checks
+    # Set for accounts created by signing in ("discord" / "battlenet" + that
+    # service's user id); NULL for CLI-created keys and the anonymous bucket.
+    auth_provider:  Mapped[str | None] = mapped_column(String(16), nullable=True)
+    external_id:    Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class ContributorKey(Base):
+    """Upload keys for signed-in contributors: one per browser sign-in, plus any
+    the user creates for the watcher. Stored as SHA-256 hashes."""
+    __tablename__ = "contributor_keys"
+
+    key_hash:       Mapped[str] = mapped_column(String(64), primary_key=True)
+    contributor_id: Mapped[int] = mapped_column(Integer, index=True)
+    label:          Mapped[str] = mapped_column(String(32))     # "web" or "watcher"
+    created_at:     Mapped[int] = mapped_column(BigInteger)
 
 
 # ─── Hot storage ─────────────────────────────────────────────────────────

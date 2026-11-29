@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .deps import init_db
 from .analyst_routes import router as analyst_router
+from .auth_routes import router as auth_router
 from .ingest import router as ingest_router
 from .routes import router
 
@@ -22,7 +23,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Public, read-only data plus key-authenticated ingest (no cookies), so a
+# Public, read-only data plus key-authenticated uploads (keys in a header, no cookies), so a
 # wildcard origin without credentials is fine.
 app.add_middleware(
     CORSMiddleware,
@@ -35,6 +36,7 @@ app.add_middleware(
 app.include_router(router)
 app.include_router(ingest_router)
 app.include_router(analyst_router)
+app.include_router(auth_router)
 
 
 @app.get("/")

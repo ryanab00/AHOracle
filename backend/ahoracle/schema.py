@@ -14,6 +14,8 @@ from .models import Base
 _ADDED_COLUMNS = [
     ("market_daily", "source", "VARCHAR(24) DEFAULT 'scan'"),
     ("dim_realms", "market_realm_id", "INTEGER"),
+    ("contributors", "auth_provider", "VARCHAR(16)"),
+    ("contributors", "external_id", "VARCHAR(64)"),
 ]
 
 

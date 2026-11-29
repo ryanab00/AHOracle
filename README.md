@@ -146,7 +146,7 @@ The web UI is built like a market terminal:
 
 - **Website:** the [Upload page](https://ahoracle.vercel.app/upload) takes a SavedVariables file
   (AHOracle, AuctionDB, aux or Auctionator) by drag and drop, compresses it in the browser and
-  sends it to `POST /v1/upload`. No account needed. Files over ~4.4 MB compressed (a large
+  sends it to `POST /v1/upload`. Files over ~4.4 MB compressed (a large
   AuctionDB history) need the watcher.
 - **Watcher (`AHOracleWatcher.exe`, [download](https://github.com/ryanab00/AHOracle/releases/latest)):** uploads automatically to `POST /v1/ingest` whenever the
   game writes its files, and refreshes the addon's tooltip prices. It runs in the system tray
@@ -155,9 +155,24 @@ The web UI is built like a market terminal:
   (needs `requirements-dev.txt`); `AHOracleWatcher.exe --selftest report.txt` checks a build
   without uploading. Without a `db_url`/`api_url` it sends to the public API; a developer
   `backend/.env` database is used only when running from source.
-- **API keys are optional.** Without one, uploads count as `anonymous` and are limited per IP
-  (`AHORACLE_UPLOADS_PER_IP_PER_HOUR`, default 12). A key (`python cli.py create-key`) gets
-  per-contributor limits and attribution. Outlier filtering applies either way.
+- **Accounts: sign in with Discord or Battle.net.** Signing in on the Upload page gives the
+  browser an upload key (`X-API-Key`); **Create watcher key** makes one to paste into the
+  watcher (**Upload key...**). Every upload is credited to an account with per-account limits,
+  and `python cli.py --db "$AHORACLE_DB_URL" ban <id>` blocks one and revokes its keys (a ban
+  survives signing in again; `contributors` lists accounts). The flow is stateless: an
+  HMAC-signed `state` plus a browser nonce, and the key comes back in the URL fragment.
+- **Keyless uploads** count as `anonymous`, limited per IP (`AHORACLE_UPLOADS_PER_IP_PER_HOUR`,
+  default 12). They're allowed only until a sign-in provider is configured, unless
+  `AHORACLE_KEYLESS_UPLOADS=on|off` says otherwise. Outlier filtering applies either way.
+
+### Turning on sign-in
+1. Create an app: [Discord](https://discord.com/developers/applications) (OAuth2 → Redirects) and/or
+   [Battle.net](https://develop.battle.net/access/clients). Add the redirect URL
+   `https://<api host>/v1/auth/discord/callback` (or `/battlenet/callback`).
+2. Set `DISCORD_CLIENT_ID` + `DISCORD_CLIENT_SECRET` (and/or `BATTLENET_CLIENT_ID` +
+   `BATTLENET_CLIENT_SECRET`) on the API server. Optional: `AHORACLE_AUTH_SECRET` (state signing;
+   derived from the client secrets otherwise), `AHORACLE_SITE_URL`, `AHORACLE_PUBLIC_API`.
+3. Redeploy. The Upload page shows the sign-in buttons by itself (`GET /v1/auth/config`).
 
 ## 🤖 The analyst (Claude)
 

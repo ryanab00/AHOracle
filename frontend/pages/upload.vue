@@ -1,8 +1,14 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRealmStore } from '~/stores/realm'
+import { useAuthStore } from '~/stores/auth'
 
 const realmStore = useRealmStore()
+const auth = useAuthStore()
+const me = ref(null)
+const watcherKey = ref('')
+const watcherKeyError = ref('')
+const copied = ref(false)
 
 const SUPPORTED = {
   'ahoracle.lua': 'AHOracle',
@@ -18,7 +24,31 @@ const RELEASES_URL = `https://github.com/${REPO}/releases`
 const watcher = ref({ url: `${RELEASES_URL}/latest/download/AHOracleWatcher.exe`, version: '' })
 const addon = ref({ url: RELEASES_URL, version: '' })
 
+const mustSignIn = computed(() => auth.configLoaded && !auth.keylessUploads && !auth.signedIn)
+
+async function refreshMe() { me.value = await auth.me() }
+
+async function makeWatcherKey() {
+  watcherKeyError.value = ''
+  copied.value = false
+  try { watcherKey.value = await auth.watcherKey() } catch (e) { watcherKeyError.value = `Couldn't create a key (${e.message}). Try signing in again.` }
+}
+
+async function copyKey() {
+  try { await navigator.clipboard.writeText(watcherKey.value); copied.value = true } catch { /* select it by hand */ }
+}
+
+async function signOut() {
+  await auth.signOut()
+  me.value = null
+  watcherKey.value = ''
+}
+
 onMounted(async () => {
+  auth.restore()
+  auth.handleRedirect()
+  auth.loadConfig()
+  refreshMe()
   try {
     const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=30`)
     if (!res.ok) return
@@ -69,16 +99,18 @@ async function send(file) {
     const res = await fetch(`${apiBase()}/v1/upload?${qs}`, {
       method: 'POST',
       body,
-      headers: { 'Content-Type': 'application/octet-stream', ...(gzip ? { 'Content-Encoding': 'gzip' } : {}) },
+      headers: { 'Content-Type': 'application/octet-stream', ...(gzip ? { 'Content-Encoding': 'gzip' } : {}), ...auth.headers },
     })
     const data = await res.json().catch(() => ({}))
     if (!res.ok) {
+      auth.dropIfRejected(res.status)
       const detail = typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail || data)
       Object.assign(u, { state: 'error', error: `${res.status}: ${detail}` })
       return
     }
     Object.assign(u, { state: 'done', results: data.results || [], note: data.note || '' })
     realmStore.load()   // a new realm may have appeared
+    if (auth.signedIn) refreshMe()
   } catch (e) {
     Object.assign(u, { state: 'error', error: `Upload failed: ${e.message}` })
   }
@@ -104,10 +136,61 @@ const statusColor = { accepted: 'var(--up)', skipped: 'var(--ink-2)', rejected: 
     <div>
       <h2 class="text-lg font-semibold">Upload scan data</h2>
       <p class="text-sm max-w-3xl" style="color: var(--ink-2)">
-        Contribute your auction house scans: they update prices for everyone on your realm. No account or key needed.
+        Contribute your auction house scans: they update prices for everyone on your realm.
         Files from AHOracle, AuctionDB (AHDB), aux and Auctionator all work.
       </p>
     </div>
+
+    <section v-if="auth.error" class="panel p-3 text-sm" style="border-color: var(--down); color: var(--down)">
+      {{ auth.error }}
+    </section>
+
+    <section v-if="auth.providers.length" class="panel p-4 space-y-3 text-sm">
+      <template v-if="auth.signedIn">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 class="font-semibold">Signed in as {{ auth.name || 'you' }}</h3>
+            <p style="color: var(--ink-2)">
+              Your uploads are credited to this account<template v-if="me">
+              · <span class="num">{{ me.scans_accepted }}</span> scans accepted so far</template>.
+            </p>
+          </div>
+          <button class="rounded px-3 py-1.5 text-xs" style="border: 1px solid var(--hairline)" @click="signOut">Sign out</button>
+        </div>
+        <div class="space-y-2 pt-1" style="border-top: 1px solid var(--hairline)">
+          <div class="flex flex-wrap items-center justify-between gap-3 pt-2">
+            <p style="color: var(--ink-2)">Using the watcher? Give it an upload key so its uploads count as yours.</p>
+            <button class="rounded px-3 py-1.5 text-xs font-bold whitespace-nowrap"
+                    style="background: var(--panel-2); border: 1px solid var(--accent)" @click="makeWatcherKey">Create watcher key</button>
+          </div>
+          <p v-if="watcherKeyError" style="color: var(--down)">{{ watcherKeyError }}</p>
+          <div v-if="watcherKey" class="space-y-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <input :value="watcherKey" readonly class="num flex-1 rounded px-2 py-1 text-xs"
+                     style="background: var(--panel-2); border: 1px solid var(--hairline); min-width: 0" @focus="$event.target.select()">
+              <button class="rounded px-3 py-1 text-xs" style="border: 1px solid var(--hairline)" @click="copyKey">{{ copied ? 'Copied' : 'Copy' }}</button>
+            </div>
+            <p class="text-xs" style="color: var(--ink-2)">
+              In the watcher, click <b>Upload key...</b> and paste it. This is shown once; create another any time.
+            </p>
+          </div>
+        </div>
+      </template>
+      <template v-else>
+        <div>
+          <h3 class="font-semibold">Sign in to upload</h3>
+          <p style="color: var(--ink-2)">
+            {{ auth.keylessUploads ? 'Optional: signing in credits your uploads to you.' : 'Uploads need an account, which keeps bad data out.' }}
+            We only see your {{ auth.providers.map((p) => p.label).join(' / ') }} name and ID: no email, no game account access.
+          </p>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button v-for="p in auth.providers" :key="p.key" class="rounded px-3 py-1.5 text-xs font-bold"
+                  :style="p.key === 'discord' ? 'background:#5865F2;color:#fff' : 'background:#148EFF;color:#fff'"
+                  @click="auth.signIn(p.key)">Sign in with {{ p.label }}</button>
+        </div>
+      </template>
+    </section>
 
     <section class="panel p-4 space-y-2 text-sm">
       <div class="flex flex-wrap items-center justify-between gap-3">
@@ -182,7 +265,10 @@ World of Warcraft\_forever_\WTF\Account\&lt;ACCOUNT&gt;\SavedVariables\...</pre>
         </label>
       </div>
 
-      <label class="flex cursor-pointer flex-col items-center justify-center gap-2 rounded p-8 text-center text-sm"
+      <p v-if="mustSignIn" class="rounded p-8 text-center text-sm" style="border: 2px dashed var(--hairline); color: var(--ink-2)">
+        Sign in above to upload files.
+      </p>
+      <label v-else class="flex cursor-pointer flex-col items-center justify-center gap-2 rounded p-8 text-center text-sm"
              :style="{ border: `2px dashed ${dragging ? 'var(--accent)' : 'var(--hairline)'}`, background: dragging ? 'var(--panel-2)' : 'transparent' }"
              @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false" @drop.prevent="onFiles($event.dataTransfer.files)">
         <span class="font-semibold">Drop files here, or click to choose</span>

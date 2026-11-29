@@ -6,6 +6,8 @@ Commands:
     sources      List supported addons
     inspect      Row counts per realm / faction
     create-key   Create a contributor API key for POST /v1/ingest
+    contributors List contributors (signed-in accounts, CLI keys, anonymous)
+    ban          Block a contributor's uploads and revoke their keys (--undo to lift)
     realm        Show or correct a realm's flavor
 
 Examples:
@@ -13,6 +15,8 @@ Examples:
     python cli.py ingest --realm Doomhowl --region US      # files from addon < 1.4
     python cli.py inspect
     python cli.py create-key --name "guildmate"
+    python cli.py --db "$AHORACLE_DB_URL" contributors
+    python cli.py --db "$AHORACLE_DB_URL" ban 42
     python cli.py realm doomhowl --flavor hardcore
 """
 from __future__ import annotations
@@ -27,7 +31,7 @@ from sqlalchemy import func, select  # noqa: E402
 from sqlalchemy.orm import Session  # noqa: E402
 
 from ahoracle.addon_data import client_dir_of, realms_from_results, update_installed_addons  # noqa: E402
-from ahoracle.auth import create_contributor  # noqa: E402
+from ahoracle.auth import create_contributor, revoke_all_keys  # noqa: E402
 from ahoracle.config import find_addon_files, load as load_config  # noqa: E402
 from ahoracle.sources import SOURCES, source_for  # noqa: E402
 from ahoracle.db import default_db_url, make_engine  # noqa: E402
@@ -120,6 +124,30 @@ def cmd_create_key(args) -> int:
     return 0
 
 
+def cmd_contributors(args) -> int:
+    with Session(_engine(args)) as s:
+        rows = s.scalars(select(Contributor).order_by(Contributor.scans_accepted.desc())).all()
+        print(f"{'id':>5}  {'name':<24} {'via':<10} {'scans':>6} {'rejected':>8} {'dropped':>8}  status")
+        for c in rows:
+            print(f"{c.contributor_id:>5}  {c.name[:24]:<24} {c.auth_provider or '-':<10} {c.scans_accepted:>6} "
+                  f"{c.scans_rejected:>8} {c.listings_dropped:>8}  {'active' if c.is_active else 'BANNED'}")
+    return 0
+
+
+def cmd_ban(args) -> int:
+    with Session(_engine(args)) as s:
+        c = s.get(Contributor, args.contributor_id)
+        if c is None:
+            print(f"error: no contributor #{args.contributor_id}", file=sys.stderr)
+            return 1
+        c.is_active = bool(args.undo)
+        revoked = 0 if args.undo else revoke_all_keys(s, c)
+        s.commit()
+        state = "active again (they need to sign in for a new key)" if args.undo else f"banned, {revoked} keys revoked"
+        print(f"#{c.contributor_id} {c.name!r}: {state}")
+    return 0
+
+
 def cmd_realm(args) -> int:
     with Session(_engine(args)) as s:
         r = find_realm(s, args.region, args.slug)
@@ -152,6 +180,13 @@ def main() -> int:
     p = sub.add_parser("create-key", help="Create a contributor API key")
     p.add_argument("--name", required=True)
     p.set_defaults(fn=cmd_create_key)
+
+    sub.add_parser("contributors", help="List contributors").set_defaults(fn=cmd_contributors)
+
+    p = sub.add_parser("ban", help="Block a contributor's uploads and revoke their keys")
+    p.add_argument("contributor_id", type=int)
+    p.add_argument("--undo", action="store_true", help="Lift the ban")
+    p.set_defaults(fn=cmd_ban)
 
     p = sub.add_parser("realm", help="Show or fix a realm's flavor")
     p.add_argument("slug")

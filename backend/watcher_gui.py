@@ -3,17 +3,18 @@ from tkinter import filedialog, simpledialog
 import threading
 import queue
 import time
+import webbrowser
 from pathlib import Path
 from datetime import datetime
 
 from ahoracle import desktop
 from ahoracle.addon_data import client_dir_of, realms_from_results, update_installed_addons
-from ahoracle.config import (PUBLIC_API_URL, describe_target, find_addon_files,
+from ahoracle.config import (PUBLIC_API_URL, PUBLIC_SITE_URL, describe_target, find_addon_files,
                               load as load_config, save as save_config)
 from ahoracle.sources import source_for
 from ahoracle.uploader import format_result, process_files
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 BG        = "#1e1e2e"
 BG_PANEL  = "#282a36"
 BG_LOG    = "#11111b"
@@ -95,6 +96,7 @@ class WatcherApp:
         self.lbl_db = tk.Label(row2, text=_target(self.cfg), bg=BG_PANEL, fg=FG)
         self.lbl_db.pack(side="left", padx=10)
         tk.Button(row2, text="Change...", command=self._on_change_db, bg=BG_PANEL, fg=ACCENT, relief="flat").pack(side="right")
+        tk.Button(row2, text="Upload key...", command=self._on_upload_key, bg=BG_PANEL, fg=ACCENT, relief="flat").pack(side="right", padx=5)
 
         if desktop.startup_supported():
             row3 = tk.Frame(panel, bg=BG_PANEL)
@@ -183,6 +185,27 @@ class WatcherApp:
         save_config(self.cfg)
         self.lbl_db.config(text=_target(self.cfg))
 
+    def _on_upload_key(self):
+        """Paste the key from the site (Upload page: sign in, Create watcher key)."""
+        page = f"{PUBLIC_SITE_URL}/upload"
+        if not self.cfg.get("api_key"):
+            webbrowser.open(page)
+        key = simpledialog.askstring(
+            "Upload key",
+            f"Sign in on {page}, click 'Create watcher key', and paste the key here.\n"
+            "Leave empty to upload without a key (if the server allows it).",
+            initialvalue=self.cfg.get("api_key") or "", parent=self.root)
+        if key is None:
+            return
+        key = key.strip()
+        if key and not key.startswith("aho_"):
+            self.queue.put(("log_err", "That isn't an upload key (they start with aho_)."))
+            return
+        self.cfg["api_key"] = key or None
+        save_config(self.cfg)
+        self.lbl_db.config(text=_target(self.cfg))
+        self.queue.put(("log_ok" if key else "log", "Upload key saved." if key else "Upload key removed."))
+
     def _on_ingest_now(self):
         if self.is_ingesting:
             self.queue.put(("log_err", "Ingest already in progress."))
@@ -238,6 +261,8 @@ class WatcherApp:
                     mode, results = process_files([f], self.cfg)
                 except Exception as e:
                     self.queue.put(("log_err", f"  failed: {e}"))
+                    if "HTTP 401" in str(e):
+                        self.queue.put(("log_err", "  The server needs an upload key: click 'Upload key...' above."))
                     continue
                 if not results:
                     self.queue.put(("log", "  (nothing to import)"))

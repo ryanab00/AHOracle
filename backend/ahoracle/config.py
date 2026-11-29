@@ -22,6 +22,7 @@ SV_FILENAME = "AHOracle.lua"
 
 # Where the watcher sends data when nothing else is configured.
 PUBLIC_API_URL = os.getenv("AHORACLE_PUBLIC_API", "https://ahoracle-api.vercel.app")
+PUBLIC_SITE_URL = os.getenv("AHORACLE_SITE_URL", "https://ahoracle.vercel.app")
 
 DEFAULTS = {
     "sv_file":        None,
