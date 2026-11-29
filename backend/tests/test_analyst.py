@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from ahoracle import pipeline
 from ahoracle.analyst import ask
-from ahoracle.analyst.agent import MODEL, _history_messages
+from ahoracle.analyst.agent import FALLBACK_MODELS, MODEL, _history_messages
 from ahoracle.api.analyst_routes import _RateLimiter, get_client
 from ahoracle.models import DimItem, DimRealm
 from conftest import make_scan
@@ -74,9 +74,10 @@ def test_tool_loop_runs_tools_and_returns_answer(session, realm):
     assert r.usage["model_turns"] == 3 and r.usage["cache_read_input_tokens"] == 160
 
     first = api.requests[0]
-    assert first["body"]["model"] == "claude-opus-5-5"
-    assert first["body"]["fallbacks"] == "default"
-    assert "server-side-fallback-2026-07-01" in first["headers"]["anthropic-beta"]
+    assert first["body"]["model"] == MODEL
+    assert first["body"].get("fallbacks") == ("default" if MODEL in FALLBACK_MODELS else None)
+    if MODEL in FALLBACK_MODELS:
+        assert "server-side-fallback-2026-07-01" in first["headers"]["anthropic-beta"]
     assert first["body"]["cache_control"] == {"type": "ephemeral"}
     assert "Doomhowl" in first["body"]["messages"][0]["content"]          # context line
     assert {t["name"] for t in first["body"]["tools"]} >= {"search_items", "get_buy_cost", "get_craft_cost"}

@@ -18,7 +18,8 @@ from sqlalchemy.orm import Session
 from ..models import DimRealm
 from .tools import ToolContext, build_tools
 
-MODEL = os.getenv("AHORACLE_ANALYST_MODEL", "claude-opus-5-5")
+# Haiku: cheap and fast, plenty for tool lookups + arithmetic ($0.10 / $0.50 per MTok).
+MODEL = os.getenv("AHORACLE_ANALYST_MODEL", "claude-haiku-5-5")
 FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1"}
 MAX_ITERATIONS = 10          # model turns per question
 MAX_TOKENS = 16000

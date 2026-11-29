@@ -126,7 +126,8 @@ The web UI is built like a market terminal:
 *"Should I craft or buy 5 Greater Fire Protection Potions?"* or *"Which raid consumables are
 cheaper on Alliance?"* using live realm data.
 
-- **How it works:** `POST /v1/analyst` runs a tool-use loop with Claude (`claude-opus-5-5`)
+- **How it works:** `POST /v1/analyst` runs a tool-use loop with Claude Haiku (`claude-haiku-5-5`, set
+  `AHORACLE_ANALYST_MODEL` for a bigger model)
   via the Anthropic SDK's Tool Runner (`backend/ahoracle/analyst/`). The model has nine
   read-only tools over the same analytics the terminal uses: item search, quotes, price
   history, exact cost to buy N units from the order book, cross-faction comparison, movers,
@@ -158,17 +159,18 @@ SQLite file `backend/ahoracle.db`. Watcher settings live in `~/.ahoracle/config.
 
 ---
 
-## 🌐 Deployment (Vercel + Neon)
+## 🌐 Deployment (Vercel + any Postgres)
 
 The site is two Vercel projects pointing at the same GitHub repo:
 
 | Project | Root Directory | Environment variables |
 |---|---|---|
-| API (FastAPI) | `backend` | `DATABASE_URL` = Neon pooled connection string |
+| API (FastAPI) | `backend` | `DATABASE_URL` = a Postgres connection string (Supabase, Render, etc.) |
 | Web (Nuxt) | `frontend` | `NUXT_PUBLIC_API_BASE` = the API project's URL |
 
 `backend/index.py` exposes the FastAPI app for Vercel; Nuxt is detected automatically.
-Pushing to `main` redeploys both.
+Pushing to `main` redeploys both. To load data into the hosted DB, run `python cli.py ingest`
+with `AHORACLE_DB_URL` set to it (or point the watcher's `db_url` at it).
 
 ---
 

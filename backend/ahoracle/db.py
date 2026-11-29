@@ -45,7 +45,7 @@ def make_engine(db_url: str | None = None) -> Engine:
     if url.startswith("postgresql"):
         return create_engine(
             url,
-            pool_pre_ping=True,      # ping before checkout — Neon pooler drops idle conns
+            pool_pre_ping=True,      # ping before checkout — hosted poolers drop idle conns
             pool_size=5,
             max_overflow=10,
             pool_recycle=300,        # recycle every 5 min, well under pooler timeout

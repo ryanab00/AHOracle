@@ -28,7 +28,7 @@ and the free-tier Postgres budget lasts.
                │  parse.parse_saved_variables → pipeline.ingest_scan
                ▼
     ┌────────────────────┐
-    │  Postgres (Neon)   │  or SQLite for local dev
+    │  Postgres          │  or SQLite for local dev
     │  ─────────────────  │  live_auction_book, ohlcv_session, ...
     └──────────┬─────────┘
                │  SELECTs via SQLAlchemy
