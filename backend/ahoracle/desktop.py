@@ -60,9 +60,26 @@ def set_startup(enabled: bool, name: str = APP_NAME, command: str | None = None)
 
 # ─── Single instance ─────────────────────────────────────────────────────
 
-def claim_single_instance(on_show: Callable[[], None], port: int = INSTANCE_PORT) -> socket.socket | None:
-    """Become the only running watcher. Returns the listening socket (keep it
-    open), or None if another watcher is running; that one is asked to show
+class InstanceLock:
+    """Holds the single-instance port; close() releases it."""
+
+    def __init__(self, srv: socket.socket):
+        self._srv = srv
+
+    def close(self) -> None:
+        # On Linux a plain close() doesn't wake a thread blocked in accept(),
+        # which keeps the port busy; shutdown() does. Windows raises here
+        # (not connected) but its close() already wakes accept().
+        try:
+            self._srv.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self._srv.close()
+
+
+def claim_single_instance(on_show: Callable[[], None], port: int = INSTANCE_PORT) -> InstanceLock | None:
+    """Become the only running watcher. Returns the lock (keep it open until
+    exit), or None if another watcher is running; that one is asked to show
     its window."""
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     if sys.platform == "win32":
@@ -96,8 +113,9 @@ def claim_single_instance(on_show: Callable[[], None], port: int = INSTANCE_PORT
                 except OSError:
                     pass
 
-    threading.Thread(target=serve, daemon=True).start()
-    return srv
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    return InstanceLock(srv)
 
 
 # ─── Tray icon image ─────────────────────────────────────────────────────
