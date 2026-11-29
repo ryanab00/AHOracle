@@ -35,3 +35,5 @@ Thumbs.db
 repomix-output.xml
 *.db-wal
 *.db-shm
+
+.neon
