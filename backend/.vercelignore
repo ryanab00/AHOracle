@@ -1,9 +1,10 @@
-# Only the API package is needed at runtime.
-data/
-tools/
-**/node_modules/
-__pycache__/
+# Not needed by the deployed API
+ahoracle.db
+ahoracle.db-*
+node_modules
+tests
+tools
 watcher.py
 watcher_gui.py
-cli.py
 .env
+__pycache__
