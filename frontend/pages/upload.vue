@@ -10,6 +10,8 @@ const SUPPORTED = {
   'aux-addon.lua': 'aux',
   'auctionator.lua': 'Auctionator',
 }
+const RELEASES_URL = 'https://github.com/ryanab00/AHOracle/releases'
+const WATCHER_URL = `${RELEASES_URL}/latest/download/AHOracleWatcher.exe`
 // Vercel's request limit is 4.5 MB; files are gzipped in the browser first.
 const MAX_SEND_BYTES = 4.4 * 1024 * 1024
 
@@ -37,7 +39,7 @@ async function send(file) {
   try {
     const { body, gzip } = await compress(file)
     if (body.size > MAX_SEND_BYTES) {
-      Object.assign(u, { state: 'error', error: `Too big to upload from the browser (${mb(body.size)} compressed, limit 4.4 MB). AuctionDB keeps its whole history in one file; use the AHOracle watcher for it, which uploads in small pieces.` })
+      Object.assign(u, { state: 'error', error: `Too big to upload from the browser (${mb(body.size)} compressed, limit 4.4 MB). AuctionDB keeps its whole history in one file; use the AHOracle Watcher (download above), which uploads in small pieces.` })
       return
     }
     const qs = new URLSearchParams({ filename: file.name, region: region.value })
@@ -84,6 +86,26 @@ const statusColor = { accepted: 'var(--up)', skipped: 'var(--ink-2)', rejected: 
         Files from AHOracle, AuctionDB (AHDB), aux and Auctionator all work.
       </p>
     </div>
+
+    <section class="panel p-4 space-y-2 text-sm" style="border-color: var(--accent)">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 class="font-semibold">Easiest: the AHOracle Watcher (Windows)</h3>
+          <p style="color: var(--ink-2)">
+            Runs in the system tray and uploads every scan automatically, and keeps the addon's tooltip prices up to date.
+            No Python or account needed.
+          </p>
+        </div>
+        <a :href="WATCHER_URL" class="rounded px-3 py-1.5 text-xs font-bold whitespace-nowrap"
+           style="background: var(--accent); color: #0b0b0b">Download AHOracleWatcher.exe</a>
+      </div>
+      <p class="text-xs" style="color: var(--ink-2)">
+        Windows may say "Windows protected your PC" because the app isn't code-signed: click <b>More info → Run anyway</b>.
+        Source, release notes and checksum: <a :href="RELEASES_URL" class="underline">GitHub releases</a>.
+      </p>
+    </section>
+
+    <p class="text-xs" style="color: var(--ink-2)">Or upload a file by hand:</p>
 
     <section class="panel p-4 space-y-3 text-sm">
       <h3 class="panel-title">1 · Scan in game</h3>
