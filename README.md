@@ -236,6 +236,19 @@ Pushing to `prod` redeploys both. To move existing data into the hosted DB, run
 `python tools/copy_db.py` (local `ahoracle.db` → `AHORACLE_DB_URL`). New scans go there directly once
 `AHORACLE_DB_URL` is set in `backend/.env`.
 
+### Branches and environments
+
+| Branch | Deploys to | Database |
+|---|---|---|
+| `prod` | production: ahoracle.vercel.app, ahoracle-api.vercel.app | Neon `production` branch |
+| `test` | Vercel preview deployments (behind Vercel login) | Neon `test` branch, a copy-on-write fork of production |
+
+Work on `test` (or a feature branch with a pull request), let CI pass, then merge into `prod`.
+Preview sites call the production API (`NUXT_PUBLIC_API_BASE`), so frontend changes can be checked
+against real data; the preview API has its own `DATABASE_URL` scoped to the `test` branch, so
+uploads and schema changes there never touch production. Reset the test data with
+`neonctl branches reset test --parent`.
+
 ---
 
 ## 🗺️ Planned Features (Roadmap)
