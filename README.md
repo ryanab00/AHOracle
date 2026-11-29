@@ -5,6 +5,8 @@ A desktop watcher reads the data that AH addons players already use (AHOracle, A
 aux, Auctionator) and contributes it; a FastAPI service serves per-realm market data
 to a Nuxt dashboard and to anyone who wants the API.
 
+**Live:** [ahoracle.vercel.app](https://ahoracle.vercel.app) · API: [ahoracle-api.vercel.app](https://ahoracle-api.vercel.app/docs)
+
 ## 🏗️ Architecture
 
 ```
@@ -184,7 +186,8 @@ The site is two Vercel projects pointing at the same GitHub repo:
 | Web (Nuxt) | `frontend` | `NUXT_PUBLIC_API_BASE` = the API project's URL |
 
 `backend/index.py` exposes the FastAPI app for Vercel; Nuxt is detected automatically.
-Pushing to `main` redeploys both. To move existing data into the hosted DB, run
+Live at ahoracle.vercel.app and ahoracle-api.vercel.app (API project uses Vercel's FastAPI preset).
+Pushing to `prod` redeploys both. To move existing data into the hosted DB, run
 `python tools/copy_db.py` (local `ahoracle.db` → `AHORACLE_DB_URL`). New scans go there directly once
 `AHORACLE_DB_URL` is set in `backend/.env`.
 
