@@ -20,11 +20,14 @@ CONFIG_FILE = APP_DIR / "config.json"
 
 SV_FILENAME = "AHOracle.lua"
 
+# Where the watcher sends data when nothing else is configured.
+PUBLIC_API_URL = os.getenv("AHORACLE_PUBLIC_API", "https://ahoracle-api.vercel.app")
+
 DEFAULTS = {
     "sv_file":        None,
-    "db_url":         None,   # None = ahoracle.db.default_db_url() (local SQLite)
-    "api_url":        None,   # set with api_key to upload instead of writing locally
-    "api_key":        None,
+    "db_url":         None,   # write straight to this database (developers / self-hosting)
+    "api_url":        None,   # upload to this AHOracle API (default: PUBLIC_API_URL)
+    "api_key":        None,   # optional: identifies you as a contributor
     "region":         None,   # default realm for files from addon < 1.4
     "realm":          None,
     "poll_seconds":   2,
@@ -47,6 +50,37 @@ def load() -> dict:
 def save(cfg: dict) -> None:
     APP_DIR.mkdir(parents=True, exist_ok=True)
     CONFIG_FILE.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+
+def target(cfg: dict) -> tuple[str, str]:
+    """Where data goes: ("db", url) to write a database directly, or ("api", url) to upload.
+
+    Precedence: config db_url, config api_url, a database URL in the
+    environment / backend/.env (developer setup), `local` (cli --local:
+    the local SQLite file), else the public AHOracle API.
+    """
+    from . import db as _db  # loads backend/.env if there is one
+    if cfg.get("db_url"):
+        return "db", cfg["db_url"]
+    if cfg.get("api_url"):
+        return "api", cfg["api_url"]
+    env = os.getenv("AHORACLE_DB_URL") or os.getenv("DATABASE_URL")
+    if env:
+        return "db", env
+    if cfg.get("local"):
+        return "db", _db.default_db_url()
+    return "api", PUBLIC_API_URL
+
+
+def describe_target(cfg: dict) -> str:
+    mode, url = target(cfg)
+    if mode == "api":
+        return f"{url} (upload{', with API key' if cfg.get('api_key') else ', anonymous'})"
+    from .db import make_engine
+    try:
+        return make_engine(url).url.render_as_string(hide_password=True) + " (direct)"
+    except Exception:
+        return "database (direct)"
 
 
 # ─── WoW install detection ───────────────────────────────────────────────

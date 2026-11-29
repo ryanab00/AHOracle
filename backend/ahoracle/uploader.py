@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from . import pipeline
 from .db import default_db_url, make_engine
+from .config import target
 from .realms import normalize_region
 from .schema import ensure_schema
 from .sources import Context, read_file
@@ -87,12 +88,12 @@ def _wire(rec: dict) -> dict:
     return {k: v for k, v in rec.items() if not k.startswith("_") and k != "kind"}
 
 
-def _post(url: str, api_key: str, body: dict, timeout: int) -> list[dict]:
+def _post(url: str, api_key: str | None, body: dict, timeout: int) -> list[dict]:
     req = urllib.request.Request(url, data=gzip.compress(json.dumps(body).encode("utf-8")),
                                  method="POST", headers={
                                      "Content-Type": "application/json",
                                      "Content-Encoding": "gzip",
-                                     "X-API-Key": api_key,
+                                     **({"X-API-Key": api_key} if api_key else {}),
                                      "User-Agent": USER_AGENT,
                                  })
     try:
@@ -105,7 +106,7 @@ def _post(url: str, api_key: str, body: dict, timeout: int) -> list[dict]:
         raise UploadError(f"Could not reach {url}: {e.reason}") from None
 
 
-def upload(records: list[dict], api_url: str, api_key: str, timeout: int = 120) -> list[dict]:
+def upload(records: list[dict], api_url: str, api_key: str | None = None, timeout: int = 120) -> list[dict]:
     url = api_url.rstrip("/") + "/v1/ingest"
     results = []
     recipes = [r for r in records if r["kind"] == "recipes"]
@@ -127,9 +128,10 @@ def process_files(paths: list[Path], cfg: dict) -> tuple[str, list[dict]]:
     realm (for files from addons that don't record the realm at all).
     """
     records = load_records(paths, context_from(cfg))
-    if cfg.get("api_url") and cfg.get("api_key"):
-        return "upload", upload(records, cfg["api_url"], cfg["api_key"])
-    return "local", ingest_local(records, cfg.get("db_url"))
+    mode, url = target(cfg)
+    if mode == "api":
+        return "upload", upload(records, url, cfg.get("api_key"))
+    return "local", ingest_local(records, url)
 
 
 def process_file(path: Path, cfg: dict) -> tuple[str, list[dict]]:

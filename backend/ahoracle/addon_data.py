@@ -78,9 +78,11 @@ def _remote_exports(realms: set[tuple[str, str]], api_url: str, timeout: int = 6
 
 
 def build_exports(realms: set[tuple[str, str]], cfg: dict) -> tuple[str, list[dict]]:
-    if cfg.get("api_url"):
-        return cfg["api_url"], _remote_exports(realms, cfg["api_url"])
-    return "local", _local_exports(realms, cfg.get("db_url"))
+    from .config import target
+    mode, url = target(cfg)
+    if mode == "api":
+        return url, _remote_exports(realms, url)
+    return "local", _local_exports(realms, url)
 
 
 def write_data_file(addon_dir: Path, exports: list[dict], source: str) -> Path:

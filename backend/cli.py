@@ -61,6 +61,7 @@ def cmd_ingest(args) -> int:
     cfg["region"] = cfg.get("region") or "US"
     if args.local:
         cfg["api_url"] = cfg["api_key"] = None
+        cfg["local"] = True
 
     realms_by_client: dict = {}
     for f in files:

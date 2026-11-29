@@ -143,7 +143,13 @@ The web UI is built like a market terminal:
   (AHOracle, AuctionDB, aux or Auctionator) by drag and drop, compresses it in the browser and
   sends it to `POST /v1/upload`. No account needed. Files over ~4.4 MB compressed (a large
   AuctionDB history) need the watcher.
-- **Watcher:** uploads automatically to `POST /v1/ingest` whenever the game writes its files.
+- **Watcher (`AHOracleWatcher.exe`):** uploads automatically to `POST /v1/ingest` whenever the
+  game writes its files, and refreshes the addon's tooltip prices. It runs in the system tray
+  (closing the window keeps it running), can start with Windows hidden (per-user Run key,
+  `--minimized`), and only one copy runs at a time. Build it with `python tools/build_watcher.py`
+  (needs `requirements-dev.txt`); `AHOracleWatcher.exe --selftest report.txt` checks a build
+  without uploading. Without a `db_url`/`api_url` it sends to the public API; a developer
+  `backend/.env` database is used only when running from source.
 - **API keys are optional.** Without one, uploads count as `anonymous` and are limited per IP
   (`AHORACLE_UPLOADS_PER_IP_PER_HOUR`, default 12). A key (`python cli.py create-key`) gets
   per-contributor limits and attribution. Outlier filtering applies either way.

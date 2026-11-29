@@ -26,7 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from ahoracle.addon_data import client_dir_of, realms_from_results, update_installed_addons  # noqa: E402
-from ahoracle.config import find_addon_files, load as load_config, save as save_config  # noqa: E402
+from ahoracle.config import describe_target, find_addon_files, load as load_config, save as save_config  # noqa: E402
 from ahoracle.sources import source_for  # noqa: E402
 from ahoracle.uploader import UploadError, format_result, process_files  # noqa: E402
 
@@ -75,8 +75,7 @@ def run_once(files: list[Path], cfg: dict) -> None:
 
 def watch(files: list[Path], cfg: dict) -> None:
     poll, stable = int(cfg["poll_seconds"]), int(cfg["stable_seconds"])
-    target = cfg["api_url"] if cfg.get("api_url") and cfg.get("api_key") else "local database"
-    _log(f"Watching {len(files)} file(s); sending to {target}. Ctrl+C to stop.")
+    _log(f"Watching {len(files)} file(s); sending to {describe_target(cfg)}. Ctrl+C to stop.")
     run_once(files, cfg)
 
     mtimes = {f: f.stat().st_mtime for f in files}

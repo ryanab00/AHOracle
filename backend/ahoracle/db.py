@@ -7,8 +7,13 @@ from dotenv import load_dotenv
 from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 
-load_dotenv(Path(__file__).resolve().parent.parent / ".env")
-load_dotenv()
+import sys
+
+# Developer setup: backend/.env. The packaged watcher (PyInstaller, sys.frozen)
+# never reads a .env, so it can't pick up whatever folder it was launched from.
+if not getattr(sys, "frozen", False):
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+    load_dotenv()
 
 
 # Local default: backend/ahoracle.db regardless of the working directory.

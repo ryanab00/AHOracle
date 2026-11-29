@@ -6,13 +6,14 @@ import time
 from pathlib import Path
 from datetime import datetime
 
+from ahoracle import desktop
 from ahoracle.addon_data import client_dir_of, realms_from_results, update_installed_addons
-from ahoracle.config import find_addon_files, load as load_config, save as save_config
-from ahoracle.db import default_db_url
+from ahoracle.config import (PUBLIC_API_URL, describe_target, find_addon_files,
+                              load as load_config, save as save_config)
 from ahoracle.sources import source_for
 from ahoracle.uploader import format_result, process_files
 
-VERSION = "0.4.0"
+VERSION = "0.6.0"
 BG        = "#1e1e2e"
 BG_PANEL  = "#282a36"
 BG_LOG    = "#11111b"
@@ -25,13 +26,10 @@ ERR_RED   = "#ff5555"
 
 
 def _target(cfg: dict) -> str:
-    """Where scans go: the API in upload mode, else the local database."""
-    if cfg.get("api_url") and cfg.get("api_key"):
-        return cfg["api_url"]
-    return cfg.get("db_url") or default_db_url()
+    return describe_target(cfg)
 
 class WatcherApp:
-    def __init__(self, root: tk.Tk):
+    def __init__(self, root: tk.Tk, minimized: bool = False):
         self.root = root
         self.root.title(f"AHOracle Watcher · v{VERSION}")
         self.root.geometry("900x600")
@@ -46,6 +44,14 @@ class WatcherApp:
         self.files = self._resolve_files()
         self.realms_by_client: dict = {}
         self._build_ui()
+
+        # Closing the window keeps the watcher running in the tray.
+        self.tray = None
+        self._tray_hint_shown = False
+        self.root.protocol("WM_DELETE_WINDOW", self.hide_to_tray)
+        self._start_tray()
+        if minimized and self.tray:
+            self.root.withdraw()
 
         self.root.after(100, self._poll_queue)
 
@@ -85,10 +91,20 @@ class WatcherApp:
 
         row2 = tk.Frame(panel, bg=BG_PANEL)
         row2.pack(fill="x", pady=5)
-        tk.Label(row2, text="Database", width=10, anchor="w", bg=BG_PANEL, fg=FG_DIM).pack(side="left")
+        tk.Label(row2, text="Sending to", width=10, anchor="w", bg=BG_PANEL, fg=FG_DIM).pack(side="left")
         self.lbl_db = tk.Label(row2, text=_target(self.cfg), bg=BG_PANEL, fg=FG)
         self.lbl_db.pack(side="left", padx=10)
         tk.Button(row2, text="Change...", command=self._on_change_db, bg=BG_PANEL, fg=ACCENT, relief="flat").pack(side="right")
+
+        if desktop.startup_supported():
+            row3 = tk.Frame(panel, bg=BG_PANEL)
+            row3.pack(fill="x", pady=5)
+            self.var_startup = tk.BooleanVar(value=desktop.startup_enabled())
+            tk.Checkbutton(row3, text="Start with Windows (hidden in the tray)", variable=self.var_startup,
+                           command=self._on_toggle_startup, bg=BG_PANEL, fg=FG, selectcolor=BG_LOG,
+                           activebackground=BG_PANEL, activeforeground=FG).pack(side="left")
+            tk.Label(row3, text="Closing this window keeps the watcher running in the tray.",
+                     bg=BG_PANEL, fg=FG_DIM).pack(side="right")
 
         # 3. Buttons (Pack at BOTTOM before the log area!)
         btn_frame = tk.Frame(self.root, bg=BG, padx=15, pady=15)
@@ -97,7 +113,8 @@ class WatcherApp:
         self.btn_ingest = tk.Button(btn_frame, text="Ingest now", command=self._on_ingest_now, bg=BG_PANEL, fg=FG, relief="flat", width=15)
         self.btn_ingest.pack(side="left")
         tk.Button(btn_frame, text="Clear log", command=self._on_clear_log, bg=BG_PANEL, fg=FG, relief="flat", width=15).pack(side="left", padx=10)
-        tk.Button(btn_frame, text="Quit", command=self.root.quit, bg=BG_PANEL, fg=ERR_RED, relief="flat", width=15).pack(side="right")
+        tk.Button(btn_frame, text="Quit", command=self.quit_app, bg=BG_PANEL, fg=ERR_RED, relief="flat", width=15).pack(side="right")
+        tk.Button(btn_frame, text="Hide to tray", command=self.hide_to_tray, bg=BG_PANEL, fg=FG, relief="flat", width=15).pack(side="right", padx=10)
 
         # 4. Log Area (Pack last, it will fill the middle space)
         log_frame = tk.Frame(self.root, bg=BG_PANEL, padx=15, pady=10)
@@ -118,6 +135,8 @@ class WatcherApp:
 
     def _set_status(self, text: str, color: str):
         self.status_lbl.config(text=text, fg=color)
+        if self.tray:
+            self.tray.title = f"AHOracle Watcher: {text}"
 
     def _poll_queue(self):
         try:
@@ -127,6 +146,7 @@ class WatcherApp:
                 elif msg_type == "log_err": self._append_log(data, "error")
                 elif msg_type == "log_ok": self._append_log(data, "success")
                 elif msg_type == "status": self._set_status(data[0], data[1])
+                elif msg_type == "call": data()
         except queue.Empty:
             pass
         self.root.after(100, self._poll_queue)
@@ -146,11 +166,22 @@ class WatcherApp:
         self._start_watcher()
 
     def _on_change_db(self):
-        url = simpledialog.askstring("Database URL", "Enter Database URL:", initialvalue=self.cfg.get("db_url", ""))
-        if url:
+        current = self.cfg.get("db_url") or self.cfg.get("api_url") or PUBLIC_API_URL
+        url = simpledialog.askstring(
+            "Send data to",
+            "AHOracle server (https://...) or a database URL (postgresql://..., sqlite:///...).\n"
+            "Leave empty for the public AHOracle server.",
+            initialvalue=current)
+        if url is None:
+            return
+        url = url.strip()
+        self.cfg["db_url"] = self.cfg["api_url"] = None
+        if url.startswith(("http://", "https://")):
+            self.cfg["api_url"] = url
+        elif url:
             self.cfg["db_url"] = url
-            save_config(self.cfg)
-            self.lbl_db.config(text=_target(self.cfg))
+        save_config(self.cfg)
+        self.lbl_db.config(text=_target(self.cfg))
 
     def _on_ingest_now(self):
         if self.is_ingesting:
@@ -224,10 +255,119 @@ class WatcherApp:
             self.is_ingesting = False
             self.root.after(0, lambda: self.btn_ingest.config(state="normal"))
 
+    # ── Tray / startup ────────────────────────────────────────────────
+    def _start_tray(self):
+        try:
+            import pystray
+        except ImportError:
+            self.queue.put(("log", "Tray icon unavailable (pystray not installed); closing the window quits."))
+            return
+        call = lambda fn: (lambda icon=None, item=None: self.queue.put(("call", fn)))  # run on the Tk thread
+        menu = pystray.Menu(
+            pystray.MenuItem("Open", call(self.show_window), default=True),
+            pystray.MenuItem("Import now", call(self._on_ingest_now)),
+            pystray.MenuItem("Start with Windows", call(self._toggle_startup_from_tray),
+                             checked=lambda item: desktop.startup_enabled(),
+                             visible=desktop.startup_supported()),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Quit", call(self.quit_app)),
+        )
+        self.tray = pystray.Icon(desktop.APP_NAME, desktop.icon_image(), "AHOracle Watcher", menu)
+        self.tray.run_detached()
+
+    def show_window(self):
+        self.root.deiconify()
+        self.root.lift()
+        self.root.focus_force()
+
+    def hide_to_tray(self):
+        if not self.tray:
+            self.quit_app()
+            return
+        self.root.withdraw()
+        if not self._tray_hint_shown:
+            self._tray_hint_shown = True
+            try:
+                self.tray.notify("Still watching for new scans. Right-click the tray icon to open or quit.",
+                                 "AHOracle Watcher")
+            except Exception:
+                pass
+
+    def quit_app(self):
+        if self.tray:
+            try:
+                self.tray.stop()
+            except Exception:
+                pass
+        self.root.destroy()
+
+    def _set_startup(self, enabled: bool):
+        try:
+            desktop.set_startup(enabled)
+            self.queue.put(("log_ok", "Will start with Windows." if enabled else "Won't start with Windows."))
+        except OSError as e:
+            self.queue.put(("log_err", f"Couldn't change startup setting: {e}"))
+        if hasattr(self, "var_startup"):
+            self.var_startup.set(desktop.startup_enabled())
+        if self.tray:
+            self.tray.update_menu()
+
+    def _on_toggle_startup(self):
+        self._set_startup(self.var_startup.get())
+
+    def _toggle_startup_from_tray(self):
+        self._set_startup(not desktop.startup_enabled())
+
     def _on_clear_log(self):
         self.log_text.delete("1.0", "end")
 
+def _selftest(report: Path) -> int:
+    """Check a packaged build works without sending anything: find and parse the
+    addon files, resolve the target, build an addon data file. Writes `report`."""
+    import sys
+    import traceback
+    from ahoracle.config import APP_DIR
+    from ahoracle.export import addon_data_lua
+    from ahoracle.uploader import context_from, load_records
+    lines = [f"AHOracle Watcher {VERSION} selftest", f"frozen: {getattr(sys, 'frozen', False)}"]
+    ok = True
+    try:
+        cfg = load_config()
+        cfg["region"] = cfg.get("region") or "US"
+        lines.append(f"config: {APP_DIR}")
+        lines.append(f"target: {describe_target(cfg)}")
+        files = find_addon_files()
+        lines.append(f"addon files found: {len(files)}")
+        for f in files:
+            try:
+                recs = load_records([f], context_from(cfg))
+                kinds = {}
+                for r in recs:
+                    kinds[r["kind"]] = kinds.get(r["kind"], 0) + 1
+                lines.append(f"  ok   {source_for(f).label:<16} {f.name:<16} {kinds}")
+            except Exception as e:
+                ok = False
+                lines.append(f"  FAIL {f}: {type(e).__name__}: {e}")
+        lua = addon_data_lua([], "selftest", 0)
+        lines.append(f"addon data file builds: {len(lua)} bytes, vendor prices included: {'[\"vendor\"]' in lua}")
+    except Exception:
+        ok = False
+        lines.append(traceback.format_exc())
+    lines.append("RESULT: " + ("OK" if ok else "FAILED"))
+    report.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return 0 if ok else 1
+
+
 if __name__ == "__main__":
+    import sys
+    if len(sys.argv) > 2 and sys.argv[1] == "--selftest":
+        sys.exit(_selftest(Path(sys.argv[2])))
+    minimized = "--minimized" in sys.argv
+    app = None
+    # Only one watcher at a time; launching again just shows the running one.
+    lock = desktop.claim_single_instance(lambda: app and app.queue.put(("call", app.show_window)))
+    if lock is None:
+        sys.exit(0)
     root = tk.Tk()
-    app = WatcherApp(root)
+    app = WatcherApp(root, minimized=minimized)
     root.mainloop()
