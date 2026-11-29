@@ -67,6 +67,10 @@ def claim_single_instance(on_show: Callable[[], None], port: int = INSTANCE_PORT
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     if sys.platform == "win32":
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+    else:
+        # Lets a new watcher bind while the last one's connections sit in
+        # TIME_WAIT; on POSIX this still refuses a second active listener.
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         srv.bind(("127.0.0.1", port))
     except OSError:
