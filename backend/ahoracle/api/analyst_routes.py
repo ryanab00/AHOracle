@@ -8,6 +8,7 @@ AHORACLE_ANALYST=off.
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import time
 from collections import deque
@@ -64,6 +65,16 @@ class AskIn(BaseModel):
     history: list[Turn] = Field(default=[], max_length=20)
 
 
+def _api_message(e: "anthropic.APIStatusError") -> str:
+    """The API's own error text (never contains the key)."""
+    body = getattr(e, "body", None)
+    if isinstance(body, dict):
+        err = body.get("error")
+        if isinstance(err, dict) and err.get("message"):
+            return str(err["message"])
+    return str(getattr(e, "message", "") or e)
+
+
 def get_client() -> anthropic.Anthropic:
     """Overridden in tests. Credentials come from ANTHROPIC_API_KEY or an `ant auth login` profile."""
     return anthropic.Anthropic()
@@ -90,7 +101,11 @@ def analyst(body: AskIn, request: Request, realm: DimRealm = Depends(get_realm),
     except anthropic.RateLimitError:
         raise HTTPException(429, "The model is busy right now; try again in a minute.")
     except anthropic.APIStatusError as e:
-        raise HTTPException(502, f"Model API error ({e.status_code}).")
+        msg = _api_message(e)
+        print(f"analyst: model API error {e.status_code}: {msg}", file=sys.stderr)
+        if "credit balance" in msg.lower():
+            raise HTTPException(503, "The analyst is out of API credit right now; try again later.")
+        raise HTTPException(502, f"Model API error ({e.status_code}): {msg[:300]}")
     except anthropic.APIConnectionError:
         raise HTTPException(502, "Couldn't reach the model API.")
 
