@@ -27,6 +27,13 @@ local ZONE_FACTION = {
 }
 
 function A:DetectFaction()
+    -- At the AH, the auctioneer tells us which house this is: faction
+    -- auctioneers belong to Horde/Alliance, the neutral goblin ones to neither.
+    if self.atAuctionHouse and UnitExists and UnitExists("npc") then
+        local f = UnitFactionGroup("npc")
+        if f == "Horde" or f == "Alliance" then return f end
+        return "Neutral"
+    end
     local zone = tostring(GetRealZoneText() or "")
     local sub  = tostring(GetSubZoneText()  or "")
     if ZONE_FACTION[zone] then return tostring(ZONE_FACTION[zone]) end
@@ -930,9 +937,13 @@ scanEvents:SetScript("OnEvent", function(_, event)
             A:CaptureFragment()
         end
     elseif event == "AUCTION_HOUSE_SHOW" then
+        -- Track the AH ourselves: this event can arrive before Blizzard's
+        -- AuctionFrame is shown, and replacement AH addons hide that frame.
+        A.atAuctionHouse = true
         if A.db and A.db.settings.autoOpen then A:ShowFrame("scan") end
         A:UpdateUI()
     elseif event == "AUCTION_HOUSE_CLOSED" then
+        A.atAuctionHouse = false
         if A.scan and A.scan.active then A:CancelScan() end
         if _G.AHOracleFrame and _G.AHOracleFrame:IsShown() then
             _G.AHOracleFrame:Hide()

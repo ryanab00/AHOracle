@@ -58,7 +58,7 @@ local function ColoredName(id)
 end
 
 local function AtAuctionHouse()
-    return AuctionFrame and AuctionFrame:IsShown()
+    return A.atAuctionHouse and true or false
 end
 
 local function ViewFaction()
@@ -612,6 +612,13 @@ function A:CreateUI()
             local p = panels[current]
             if p and p.list then p.list:Refresh() end
         end)
+    end)
+
+    -- Live parts (fast-scan cooldown, data age) refresh once a second while open.
+    local elapsed = 0
+    f:SetScript("OnUpdate", function(_, dt)
+        elapsed = elapsed + dt
+        if elapsed >= 1 then elapsed = 0; A:UpdateUI() end
     end)
 
     frame = f
