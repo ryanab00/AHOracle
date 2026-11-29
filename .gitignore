@@ -37,3 +37,6 @@ repomix-output.xml
 *.db-shm
 
 .neon
+
+# PyInstaller work folder (tools/build_watcher.py)
+backend/build/
