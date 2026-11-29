@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [prod, test]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      # Test deps only: PyInstaller and pystray are for building the watcher on Windows.
+      - run: pip install -r requirements.txt "pytest>=8" "pillow>=10.1"
+      - run: python -m pytest -q
+
+  frontend:
+    name: Frontend build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+        env:
+          NUXT_PUBLIC_API_BASE: https://ahoracle-api.vercel.app
+
+  addon:
+    name: Addon syntax (Lua 5.1)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq lua5.1
+      - name: luac -p every addon file
+        run: |
+          shopt -s nullglob
+          files=(Addon/AHOracle/*.lua addon/AHOracle/*.lua)
+          [ ${#files[@]} -gt 0 ] || { echo "no addon files found"; exit 1; }
+          luac5.1 -p "${files[@]}" && echo "OK: ${files[*]}"
+      - name: TOC lists only files that exist
+        run: |
+          dir=$( [ -d Addon/AHOracle ] && echo Addon/AHOracle || echo addon/AHOracle )
+          grep -v '^#' "$dir/AHOracle.toc" | sed '/^\s*$/d' | tr -d '\r' | while read -r f; do
+            [ -f "$dir/$f" ] || { echo "missing $f"; exit 1; }
+          done
