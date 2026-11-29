@@ -67,7 +67,12 @@ Backend commands (run from `backend/`):
 | `python -m pytest tests` | Run the test suite |
 
 ### Installing the addon
-Copy `Addon/AHOracle` into `World of Warcraft/<client>/Interface/AddOns/` (for example
+Download `AHOracle-<version>.zip` from the [releases](https://github.com/ryanab00/AHOracle/releases)
+(also linked on the site's Upload page) and extract it into `World of Warcraft/<client>/Interface/AddOns/`.
+Build the zip yourself with `python tools/build_addon.py` (version from the TOC); addon releases
+are tagged `addon-vX.Y.Z`, watcher releases `watcher-vX.Y.Z`.
+
+From a checkout, copy `Addon/AHOracle` into `World of Warcraft/<client>/Interface/AddOns/` (for example
 `_classic_era_` or `_anniversary_`). Copy rather than symlink: the watcher overwrites
 `AHOracle_Data.lua` in the installed copy, and a symlink would write real price data
 into the repo.

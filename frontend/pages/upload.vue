@@ -1,5 +1,5 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, onMounted } from 'vue'
 import { useRealmStore } from '~/stores/realm'
 
 const realmStore = useRealmStore()
@@ -10,8 +10,30 @@ const SUPPORTED = {
   'aux-addon.lua': 'aux',
   'auctionator.lua': 'Auctionator',
 }
-const RELEASES_URL = 'https://github.com/ryanab00/AHOracle/releases'
-const WATCHER_URL = `${RELEASES_URL}/latest/download/AHOracleWatcher.exe`
+const REPO = 'ryanab00/AHOracle'
+const RELEASES_URL = `https://github.com/${REPO}/releases`
+// The watcher and the addon are released separately, and GitHub's
+// "latest/download" only follows one release, so look up the newest asset of
+// each kind. Until (or unless) that answers, link to the releases page.
+const watcher = ref({ url: `${RELEASES_URL}/latest/download/AHOracleWatcher.exe`, version: '' })
+const addon = ref({ url: RELEASES_URL, version: '' })
+
+onMounted(async () => {
+  try {
+    const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=30`)
+    if (!res.ok) return
+    const releases = (await res.json()).filter((r) => !r.draft && !r.prerelease)
+    const newest = (match) => {
+      for (const r of releases) {   // newest first
+        const a = (r.assets || []).find((x) => match.test(x.name))
+        if (a) return { url: a.browser_download_url, version: (r.tag_name || '').replace(/^\D+-v?/, '') }
+      }
+      return null
+    }
+    watcher.value = newest(/^AHOracleWatcher\.exe$/) || watcher.value
+    addon.value = newest(/^AHOracle-[\d.]+\.zip$/) || addon.value
+  } catch { /* offline or rate limited: keep the fallback links */ }
+})
 // Vercel's request limit is 4.5 MB; files are gzipped in the browser first.
 const MAX_SEND_BYTES = 4.4 * 1024 * 1024
 
@@ -87,16 +109,36 @@ const statusColor = { accepted: 'var(--up)', skipped: 'var(--ink-2)', rejected: 
       </p>
     </div>
 
+    <section class="panel p-4 space-y-2 text-sm">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h3 class="font-semibold">Get the addon<span v-if="addon.version" class="num text-xs" style="color: var(--ink-2)"> v{{ addon.version }}</span></h3>
+          <p style="color: var(--ink-2)">
+            Scans the auction house, shows prices in tooltips, and records your recipes.
+            Works on Classic Era, Anniversary realms and WoW Forever.
+          </p>
+        </div>
+        <a :href="addon.url" class="rounded px-3 py-1.5 text-xs font-bold whitespace-nowrap"
+           style="background: var(--panel-2); border: 1px solid var(--accent); color: var(--ink)">Download addon (.zip)</a>
+      </div>
+      <p class="text-xs" style="color: var(--ink-2)">
+        Extract the zip into <span class="num" style="color: var(--ink)">World of Warcraft\_classic_era_\Interface\AddOns\</span>
+        (or <span class="num">_anniversary_</span> / <span class="num">_forever_</span>), so you get an
+        <span class="num">AddOns\AHOracle</span> folder, then restart the game. Type
+        <span class="num" style="color: var(--ink)">/aho</span> in game to open it.
+      </p>
+    </section>
+
     <section class="panel p-4 space-y-2 text-sm" style="border-color: var(--accent)">
       <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 class="font-semibold">Easiest: the AHOracle Watcher (Windows)</h3>
+          <h3 class="font-semibold">Easiest: the AHOracle Watcher (Windows)<span v-if="watcher.version" class="num text-xs" style="color: var(--ink-2)"> v{{ watcher.version }}</span></h3>
           <p style="color: var(--ink-2)">
             Runs in the system tray and uploads every scan automatically, and keeps the addon's tooltip prices up to date.
             No Python or account needed.
           </p>
         </div>
-        <a :href="WATCHER_URL" class="rounded px-3 py-1.5 text-xs font-bold whitespace-nowrap"
+        <a :href="watcher.url" class="rounded px-3 py-1.5 text-xs font-bold whitespace-nowrap"
            style="background: var(--accent); color: #0b0b0b">Download AHOracleWatcher.exe</a>
       </div>
       <p class="text-xs" style="color: var(--ink-2)">
