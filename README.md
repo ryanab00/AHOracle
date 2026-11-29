@@ -184,8 +184,9 @@ The site is two Vercel projects pointing at the same GitHub repo:
 | Web (Nuxt) | `frontend` | `NUXT_PUBLIC_API_BASE` = the API project's URL |
 
 `backend/index.py` exposes the FastAPI app for Vercel; Nuxt is detected automatically.
-Pushing to `main` redeploys both. To load data into the hosted DB, run `python cli.py ingest`
-with `AHORACLE_DB_URL` set to it (or point the watcher's `db_url` at it).
+Pushing to `main` redeploys both. To move existing data into the hosted DB, run
+`python tools/copy_db.py` (local `ahoracle.db` → `AHORACLE_DB_URL`). New scans go there directly once
+`AHORACLE_DB_URL` is set in `backend/.env`.
 
 ---
 
