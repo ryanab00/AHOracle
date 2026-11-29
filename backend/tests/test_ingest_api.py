@@ -18,10 +18,17 @@ def _key(name="tester"):
     return key
 
 
-def test_ingest_requires_key():
+def test_ingest_key_optional_but_must_be_valid():
+    from ahoracle.api.ingest import upload_limiter
+    upload_limiter._by_ip.clear()
     with TestClient(app) as c:
-        assert c.post("/v1/ingest", json={"scans": []}).status_code == 401
         assert c.post("/v1/ingest", json={}, headers={"X-API-Key": "aho_nope"}).status_code == 401
+        now = int(time.time())
+        body = {"scans": [make_scan(now - 60, [(13463, "A", 20, 100, 4)], realm="Keyless")]}
+        r = c.post("/v1/ingest", json=body)
+        assert r.status_code == 200, r.text
+        assert r.json()["contributor"] == "anonymous"
+        assert r.json()["results"][0]["status"] == "accepted"
 
 
 def test_ingest_accepts_gzip_and_serves_realm():
@@ -110,3 +117,64 @@ def test_ingest_recipes_and_connected_realms():
 
         bad = {"recipes": [{"recipes": [{"name": "x", "profession": "y", "reagents": {"1": 0}}]}]}
         assert c.post("/v1/ingest", json=bad, headers={"X-API-Key": key}).status_code == 422
+
+
+ADDON_SV = """
+AHOracleDB = {
+  ["version"] = 2,
+  ["scans"] = {
+    ["Uploadia|Horde"] = {
+      ["scan_timestamp"] = %d, ["faction"] = "Horde", ["realm"] = "Uploadia",
+      ["region"] = "US", ["interface"] = 11509, ["season"] = 0, ["hardcore"] = false,
+      ["listings"] = { { ["item_id"] = 13463, ["stack_size"] = 5, ["unit_buyout_price"] = 2000,
+                         ["seller"] = "Bob", ["time_left"] = 4 } },
+    },
+    ["Uploadia|Alliance"] = {
+      ["scan_timestamp"] = 1000000000, ["faction"] = "Alliance", ["realm"] = "Uploadia",
+      ["region"] = "US", ["listings"] = { },
+    },
+  },
+}
+"""
+
+
+def test_upload_file_gzip_anonymous():
+    from ahoracle.api.ingest import upload_limiter
+    upload_limiter._by_ip.clear()
+    with TestClient(app) as c:
+        body = gzip.compress((ADDON_SV % (int(time.time()) - 120)).encode())
+        r = c.post("/v1/upload", params={"filename": "AHOracle.lua"}, content=body,
+                   headers={"Content-Encoding": "gzip"})
+        assert r.status_code == 200, r.text
+        res = {x["faction"]: x for x in r.json()["results"]}
+        assert res["Horde"]["status"] == "accepted" and res["Horde"]["realm"] == "US-Uploadia"
+        assert res["Alliance"]["status"] == "rejected"          # old and empty
+        assert c.get("/v1/market/quotes", params={"realm": "uploadia", "items": "13463",
+                                                  "faction": "Horde"}).status_code == 200
+
+        # Same file again: already ingested.
+        r = c.post("/v1/upload", params={"filename": "AHOracle.lua"}, content=body,
+                   headers={"Content-Encoding": "gzip"})
+        assert {x["faction"]: x["status"] for x in r.json()["results"]}["Horde"] == "skipped"
+
+
+def test_upload_rejects_unknown_and_broken_files():
+    from ahoracle.api.ingest import upload_limiter
+    upload_limiter._by_ip.clear()
+    with TestClient(app) as c:
+        r = c.post("/v1/upload", params={"filename": "Questie.lua"}, content=b"x = 1")
+        assert r.status_code == 400 and "No parser" in r.text
+        r = c.post("/v1/upload", params={"filename": "AHOracle.lua"}, content=b"AHOracleDB = { [")
+        assert r.status_code == 400 and "Couldn't read" in r.text
+        r = c.post("/v1/upload", params={"filename": "AHOracle.lua"}, content=b"AHOracleDB = { }")
+        assert r.status_code == 200 and r.json()["results"] == [] and "No auction data" in r.json()["note"]
+
+
+def test_keyless_uploads_are_rate_limited_per_ip():
+    from ahoracle.api import ingest as mod
+    mod.upload_limiter._by_ip.clear()
+    with TestClient(app) as c:
+        codes = [c.post("/v1/upload", params={"filename": "AHOracle.lua"}, content=b"AHOracleDB = { }").status_code
+                 for _ in range(mod.KEYLESS_UPLOADS_PER_IP_PER_HOUR + 1)]
+        assert codes[:-1] == [200] * mod.KEYLESS_UPLOADS_PER_IP_PER_HOUR and codes[-1] == 429
+    mod.upload_limiter._by_ip.clear()

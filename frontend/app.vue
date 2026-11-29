@@ -25,6 +25,7 @@ const links = [
   { to: '/consumables', code: 'CON', label: 'Consumables' },
   { to: '/professions', code: 'PROF', label: 'Professions' },
   { to: '/arbitrage', code: 'ARB', label: 'Arbitrage' },
+  { to: '/upload', code: 'UP', label: 'Upload' },
 ]
 
 const flavorLabel = { forever: 'Forever', era: 'Era', hardcore: 'Hardcore', sod: 'SoD', anniversary: 'Anniversary', tbc: 'TBC', unknown: 'Other' }

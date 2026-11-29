@@ -15,6 +15,7 @@ const COMMANDS = [
   { code: 'ARB', names: ['ARBITRAGE'], to: '/arbitrage', desc: 'Cross-faction arbitrage' },
   { code: 'CON', names: ['CONSUMES', 'CONSUMABLES'], to: '/consumables', desc: 'Raid consumable costs' },
   { code: 'PROF', names: ['PROFESSIONS', 'CRAFT'], to: '/professions', desc: 'Crafting profitability' },
+  { code: 'UP', names: ['UPLOAD', 'CONTRIBUTE'], to: '/upload', desc: 'Upload your scan data' },
   { code: 'ASK', names: ['AI', 'ANALYST'], to: '/analyst', desc: 'Ask the AI analyst (ASK <question>)' },
   { code: 'HELP', names: ['H', '?'], to: null, desc: 'List commands' },
 ]

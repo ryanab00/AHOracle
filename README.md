@@ -137,6 +137,17 @@ The web UI is built like a market terminal:
   on the site.
 - **Passive collection.** Browsing the AH saves the prices you see between full scans.
 
+## 📤 Contributing data
+
+- **Website:** the [Upload page](https://ahoracle.vercel.app/upload) takes a SavedVariables file
+  (AHOracle, AuctionDB, aux or Auctionator) by drag and drop, compresses it in the browser and
+  sends it to `POST /v1/upload`. No account needed. Files over ~4.4 MB compressed (a large
+  AuctionDB history) need the watcher.
+- **Watcher:** uploads automatically to `POST /v1/ingest` whenever the game writes its files.
+- **API keys are optional.** Without one, uploads count as `anonymous` and are limited per IP
+  (`AHORACLE_UPLOADS_PER_IP_PER_HOUR`, default 12). A key (`python cli.py create-key`) gets
+  per-contributor limits and attribution. Outlier filtering applies either way.
+
 ## 🤖 The analyst (Claude)
 
 `ASK <question>` in the command bar, or the **Analyst** page, answers questions like
