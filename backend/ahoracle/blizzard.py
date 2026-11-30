@@ -1,25 +1,17 @@
-"""WoW Forever auction houses from the Blizzard Game Data API.
+"""Blizzard Game Data API client for WoW Forever auction houses.
 
 Forever has no realms in the API. Auction houses hang off "rulesets":
 
     GET /data/wow/ruleset/index                          namespace dynamic-forever-{region}
+    GET /data/wow/ruleset/{ruleset}                      {id, name, ...}
     GET /data/wow/ruleset/{ruleset}/auctions/index       list of houses (follow key.href)
     GET /data/wow/ruleset/{ruleset}/auctions/{house}     {id, name, auctions?: [...]}
     GET /data/wow/ruleset/{ruleset}/auctions/{house}/commodities   {auctions: [...]}
 
-These endpoints are undocumented (community findings, Nov 2026). Forever has no
-realms: each region runs one megaserver per ruleset (Normal, PvP, RP, RP-PvP),
-each with its own Alliance / Horde / Blackwater houses (Blackwater is stored as
-Neutral). A market is filed as the realm "Forever <ruleset>".
-
-Which house belongs to which ruleset: if each ruleset's house index lists its
-own houses, that decides it. Early reports say every ruleset returns the same
-15 houses, in which case the house's name has to say its ruleset; houses we
-can't place are skipped (and shown by `cli.py forever --list`) rather than
-mixing two megaservers' prices.
-
-Classic Era realms (Doomhowl, Whitemane...) are not in the API; those still come
-from the addon.
+These are undocumented (community findings, Nov 2026). Every ruleset lists all
+15 houses, so which house belongs to which ruleset comes from live.HOUSES.
+The data is served live and never stored (see live.py). Classic Era realms
+(Doomhowl, Whitemane...) are not in the API; those come from the addon.
 
 Credentials: a client-credentials token from a Battle.net developer app,
 BLIZZARD_CLIENT_ID / BLIZZARD_CLIENT_SECRET (falls back to the BATTLENET_* pair
@@ -36,15 +28,12 @@ from typing import Callable, Iterator
 
 import httpx
 
-from .realms import FOREVER_MARKET, canonical_ruleset
 
 TOKEN_URL = "https://oauth.battle.net/token"
 REGIONS = ("us", "eu", "kr", "tw")
 FLAVOR_INTERFACE = 16001      # makes derive_flavor() file these realms as "forever"
 
 TIME_LEFT = {"SHORT": 1, "MEDIUM": 2, "LONG": 3, "VERY_LONG": 4}
-_FACTION_WORDS = {"alliance": "Alliance", "horde": "Horde",
-                  "blackwater": "Neutral", "neutral": "Neutral", "goblin": "Neutral"}
 
 
 class BlizzardError(RuntimeError):
@@ -65,17 +54,6 @@ class House:
     id: int
     name: str
     href: str
-    ruleset: str | None = None     # canonical: Normal / PvP / RP / RP-PvP
-
-    @property
-    def faction(self) -> str | None:
-        words = re.findall(r"[a-z]+", self.name.lower())
-        return next((_FACTION_WORDS[w] for w in words if w in _FACTION_WORDS), None)
-
-    @property
-    def market(self) -> str | None:
-        """Realm name for this house's megaserver, or None if its ruleset is unknown."""
-        return f"{FOREVER_MARKET} {self.ruleset}" if self.ruleset else None
 
 
 class Client:
@@ -110,6 +88,10 @@ class Client:
         url = re.sub(r"([?&])namespace=[^&]*&?", r"\1", url).rstrip("?&")
         for attempt in range(4):
             r = self.http.get(url, headers=headers)
+            if r.status_code == 401 and attempt == 0:   # token expired (they last ~24h)
+                self._token = None
+                headers["Authorization"] = f"Bearer {self.token()}"
+                continue
             if r.status_code not in (429, 500, 502, 503, 504):
                 return r
             time.sleep(2 ** attempt)
@@ -123,9 +105,14 @@ class Client:
         return next((v for v in body.values() if isinstance(v, list)), [])
 
     def rulesets(self) -> list[tuple[int, str]]:
-        """[(ruleset id, name)] for the region, e.g. (1, 'PvP')."""
-        return [(int(x["id"]), _text(x.get("name")) or str(x["id"]))
-                for x in self._list("/data/wow/ruleset/index") if "id" in x]
+        """[(ruleset id, name)] for the region, e.g. (1, 'PvP'). The index has no
+        names, so each ruleset is looked up."""
+        out = []
+        for x in self._list("/data/wow/ruleset/index"):
+            if "id" in x:
+                r = self.get(f"/data/wow/ruleset/{int(x['id'])}")
+                out.append((int(x["id"]), _text(r.json().get("name")) if r.status_code == 200 else str(x["id"])))
+        return out
 
     def ruleset_houses(self, ruleset_id: int) -> list[House]:
         out = []
@@ -134,22 +121,8 @@ class Client:
             out.append(House(self.region.upper(), int(h["id"]), _text(h.get("name")) or f"House {h['id']}", href))
         return out
 
-    def houses(self) -> list[House]:
-        """Every house in the region, each tagged with its ruleset when we can tell."""
-        per_ruleset = {rid: (canonical_ruleset(name), self.ruleset_houses(rid))
-                       for rid, name in self.rulesets()}
-        seen_in: dict[int, set] = {}
-        houses: dict[int, House] = {}
-        for rid, (ruleset, hs) in per_ruleset.items():
-            for h in hs:
-                seen_in.setdefault(h.id, set()).add(ruleset)
-                houses.setdefault(h.id, h)
-        for h in houses.values():
-            # Listed under one ruleset only: that's its megaserver. Listed under
-            # several (the reported behaviour): only its name can say.
-            only = seen_in[h.id]
-            h.ruleset = next(iter(only)) if len(only) == 1 and None not in only else canonical_ruleset(h.name)
-        return sorted(houses.values(), key=lambda h: h.id)
+    def houses(self, ruleset_id: int = 2) -> list[House]:
+        return self.ruleset_houses(ruleset_id)
 
     def snapshot(self, house: House, since: int | None = None) -> tuple[int, list[dict]] | None:
         """(timestamp, raw auctions incl. commodities) for a house, or None if
@@ -218,51 +191,3 @@ def to_listing(a: dict) -> dict | None:
         return None
     return {"item_id": item_id, "item_name": None, "seller": None, "stack_size": qty,
             "unit_buyout_price": unit, "time_left": TIME_LEFT.get(str(a.get("time_left")), 0)}
-
-
-def scan_for(house: House, ts: int, auctions: list[dict]) -> dict | None:
-    """A pipeline scan dict (see pipeline.ingest_scan) for one house."""
-    if house.faction is None:
-        return None
-    listings = [l for l in map(to_listing, auctions) if l]
-    return {
-        "realm": {"region": house.region, "name": house.market},
-        "client": {"interface": FLAVOR_INTERFACE, "addon_version": "blizzard-api"},
-        "faction": house.faction, "zone": None, "scan_timestamp": ts, "listings": listings,
-    }
-
-
-def sync_region(client: Client, last_scan: Callable[[str, str], int | None],
-                ingest: Callable[[dict], dict], log: Callable[[str], None] = print) -> Iterator[dict]:
-    """Fetch the region's houses and ingest each market+faction that changed.
-    `last_scan(realm_name, faction)` gives our latest scan timestamp."""
-    groups: dict[tuple[str, str], list[House]] = {}
-    for house in client.houses():
-        if house.faction is None or house.market is None:
-            why = "faction" if house.faction is None else "ruleset"
-            log(f"skip {house.region} {house.name!r} (id {house.id}): can't tell its {why}")
-        else:
-            groups.setdefault((house.market, house.faction), []).append(house)
-
-    for (market, faction), houses in groups.items():
-        since = last_scan(market, faction)
-        label = f"{client.region.upper()} {market} {faction}"
-        snaps = {h.id: client.snapshot(h, since=since) for h in houses}
-        if all(v is None for v in snaps.values()):
-            log(f"{label}: unchanged")
-            continue
-        # Something changed: the market is all of its houses, so fetch the rest in full.
-        for h in houses:
-            if snaps[h.id] is None:
-                snaps[h.id] = client.snapshot(h)
-        got = [v for v in snaps.values() if v]
-        auctions = [a for _, a in got for a in a]
-        if len(houses) > 1:
-            log(f"{label}: merging houses {', '.join(f'{h.id} {h.name!r}' for h in houses)}")
-        if not auctions:
-            log(f"{label}: empty")
-            continue
-        result = ingest(scan_for(houses[0], max(ts for ts, _ in got), auctions))
-        log(f"{label}: {result.get('listings', 0)} listings, {result.get('sold', 0)} sold"
-            + (f" (skipped: {result['skipped']})" if result.get("skipped") else ""))
-        yield result

@@ -150,38 +150,40 @@ The web UI is built like a market terminal:
   on the site.
 - **Passive collection.** Browsing the AH saves the prices you see between full scans.
 
-### WoW Forever: straight from the Blizzard API
+### WoW Forever: live from the Blizzard API
 
-Forever needs no scanning. Blizzard publishes its auction houses through the Game Data API,
-and an hourly GitHub Action (`.github/workflows/forever.yml`) pulls them with
-`python cli.py forever --region us`. Forever has no realms. Each region runs one megaserver
-per ruleset (Normal, PvP, RP, RP-PvP), and each has its own Alliance, Horde and Blackwater
-(stored as Neutral) auction houses. Each one shows up on the site as a realm, e.g.
-"US · Forever PvP". Addon scans from a Forever client report a shard name such as
-`CAMWOWEU4Realm6PvP`; its ruleset suffix files it under the same megaserver.
+Forever needs no scanning and nothing is stored for it. Blizzard publishes every Forever auction
+house through its Game Data API (refreshed about hourly), so the API server fetches a market
+when someone views it, keeps it in memory, and checks for a newer snapshot every 5 minutes
+(`backend/ahoracle/live.py`). Each market is an in-memory SQLite database with the same tables
+as the stored one, so every page, the crafting maths and the analyst work unchanged. Only
+Classic Era (Whitemane, Doomhowl...), which has no API, is stored in Postgres.
 
-Houses are matched to rulesets from each ruleset's house list. Early reports say every
-ruleset lists all 15 houses; if so, the house name has to name the ruleset. A house that
-can't be placed is skipped rather than mixed into the wrong market, and `--list` shows
-which ones those are. A
-house that hasn't changed since the last pull is skipped. Item names come from `items.json`
-and then the Blizzard item API.
+- **Markets:** Forever has no realms. Each region runs one megaserver per ruleset, and each
+  has its own Alliance, Horde and Blackwater (shown as Neutral) auction house. The realm picker
+  lists them as e.g. "US · Forever PvP". The API lists all 15 houses under every ruleset, so the
+  house-to-ruleset map in `live.HOUSES` comes from the community: 110/113/116 PvP,
+  111/114/117 Normal, 112/115/118 Hardcore (empty until it opens), 119-121 RP, 123-125 RP-PvP.
+- **What you get:** live order books, prices, supply, crafting costs, arbitrage, and sales
+  counted between snapshots by auction ID. There's no long-term history, since Blizzard only
+  serves the current snapshot.
+- **Cost:** a busy market is about 1.8M listings and loads in about 5 s on first view. Responses
+  carry `s-maxage=300`, so the CDN answers repeat requests.
+- **Item names:** a daily GitHub Action (`.github/workflows/forever.yml`) looks up names for
+  Forever items that `dim_items` doesn't know yet. That's the only Forever-related thing written
+  to the database.
+- **Addon scans from Forever** are accepted but not stored.
 
-Classic Era realms (Whitemane, Doomhowl...) aren't in the API, so they still come from the
-addon.
-
-The Forever endpoints (`/data/wow/ruleset/{id}/auctions/...`, namespace `dynamic-forever-us`)
-are undocumented, so this may break if Blizzard changes them. To turn it on:
+To turn it on:
 
 1. Create a client at [develop.battle.net](https://develop.battle.net/access/clients). The
    same client can handle Battle.net sign-in.
-2. Add repo secrets `BLIZZARD_CLIENT_ID`, `BLIZZARD_CLIENT_SECRET` and `AHORACLE_DB_URL`
-   (the production Neon URL).
-3. Optionally set the repo variable `FOREVER_REGIONS`, e.g. `us eu`.
-4. Run **Actions → Forever auctions → Run workflow** once.
+2. Set `BLIZZARD_CLIENT_ID` and `BLIZZARD_CLIENT_SECRET` on the Vercel API project. Without
+   them, Forever markets just don't appear.
+3. For item names, add repo secrets `BLIZZARD_CLIENT_ID`, `BLIZZARD_CLIENT_SECRET` and
+   `AHORACLE_DB_URL`.
 
-To preview the house names without touching a database, run
-`python cli.py forever --list --region us`.
+`python cli.py forever --region us` lists the rulesets and houses as the API reports them.
 
 ## 📤 Contributing data
 

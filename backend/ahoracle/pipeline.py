@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 from .models import (
     AuctionEventLog, CapturedRecipe, DimItem, ImportLog, LiveAuctionBook, MarketDaily, ScanLog,
 )
-from .realms import derive_flavor, forever_market_name, get_or_create_realm, link_connected
+from .realms import derive_flavor, get_or_create_realm, link_connected
 
 DAY = 86400
 
@@ -405,11 +405,8 @@ def _upsert_item_names(session: Session, listings: list[dict]) -> None:
 
 
 def ingest_scan(session: Session, scan: dict, contributor_id: int | None = None,
-                now: int | None = None, event_retention_days: int = RAW_EVENT_RETENTION_DAYS) -> dict:
-    """Ingest one full scan of one realm+faction AH. Caller commits.
-
-    `event_retention_days` can be shorter for this realm+faction: hourly API
-    snapshots of busy houses make far more vanished-listing rows than addon scans."""
+                now: int | None = None) -> dict:
+    """Ingest one full scan of one realm+faction AH. Caller commits."""
     now = now or int(time.time())
     client = scan.get("client") or {}
     realm_info = scan["realm"]
@@ -417,12 +414,15 @@ def ingest_scan(session: Session, scan: dict, contributor_id: int | None = None,
     scan_ts = int(scan["scan_timestamp"])
 
     flavor = derive_flavor(client.get("interface"), client.get("season"), client.get("hardcore"))
-    name, connected = realm_info["name"], realm_info.get("connected")
-    if flavor == "forever":   # megaserver: shards aren't realms
-        name, connected = forever_market_name(name), None
-    realm = get_or_create_realm(session, realm_info["region"], name, flavor, resolve=False)
+    if flavor == "forever":
+        # Forever is served live from the Blizzard API (ahoracle/live.py); only
+        # versions without an API are stored.
+        return {"realm": f"{realm_info['region']}-{realm_info['name']}", "faction": faction,
+                "scan_timestamp": scan_ts, "zone": scan.get("zone"),
+                "skipped": "WoW Forever prices come live from the Blizzard API; no upload needed"}
+    realm = get_or_create_realm(session, realm_info["region"], realm_info["name"], flavor, resolve=False)
     # Connected realms share one AH: file the scan under the cluster's market realm.
-    realm = link_connected(session, realm, connected)
+    realm = link_connected(session, realm, realm_info.get("connected"))
     summary = {"realm": f"{realm.region}-{realm.name}", "faction": faction,
                "scan_timestamp": scan_ts, "zone": scan.get("zone")}
 
@@ -467,10 +467,6 @@ def ingest_scan(session: Session, scan: dict, contributor_id: int | None = None,
 
     session.execute(delete(AuctionEventLog).where(
         AuctionEventLog.detected_at < now - RAW_EVENT_RETENTION_DAYS * DAY))
-    if event_retention_days < RAW_EVENT_RETENTION_DAYS:
-        session.execute(delete(AuctionEventLog).where(
-            AuctionEventLog.realm_id == realm.realm_id, AuctionEventLog.faction == faction,
-            AuctionEventLog.detected_at < now - event_retention_days * DAY))
 
     session.add(ScanLog(
         realm_id=realm.realm_id, faction=faction, scan_timestamp=scan_ts,

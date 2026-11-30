@@ -1,23 +1,18 @@
-name: Forever auctions
+name: Forever item names
 
-# Pulls WoW Forever auction houses from the Blizzard API into the production DB.
-# Blizzard refreshes the snapshots about once an hour. Unchanged houses are
-# skipped (If-Modified-Since), so an extra run costs almost nothing.
+# WoW Forever auction data is served live from the Blizzard API and never
+# stored (backend/ahoracle/live.py). The only thing kept is item names: once a
+# day, look up names for items on the Forever AH that dim_items doesn't know.
 #
 # Repo secrets: AHORACLE_DB_URL, BLIZZARD_CLIENT_ID, BLIZZARD_CLIENT_SECRET
-# Repo variable (optional): FOREVER_REGIONS, e.g. "us eu" (default "us")
 
 on:
   schedule:
-    - cron: "17 * * * *"
+    - cron: "40 6 * * *"
   workflow_dispatch:
 
-concurrency:
-  group: forever-sync
-  cancel-in-progress: false
-
 jobs:
-  sync:
+  names:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
@@ -33,7 +28,7 @@ jobs:
         working-directory: .
         run: |
           if [ -z "$AHORACLE_DB_URL" ] || [ -z "$BLIZZARD_CLIENT_ID" ] || [ -z "$BLIZZARD_CLIENT_SECRET" ]; then
-            echo "::notice::Forever sync is off: set AHORACLE_DB_URL, BLIZZARD_CLIENT_ID and BLIZZARD_CLIENT_SECRET repo secrets."
+            echo "::notice::Set AHORACLE_DB_URL, BLIZZARD_CLIENT_ID and BLIZZARD_CLIENT_SECRET repo secrets to enable this."
             echo "ready=false" >> "$GITHUB_OUTPUT"
           else
             echo "ready=true" >> "$GITHUB_OUTPUT"
@@ -49,7 +44,4 @@ jobs:
       - if: steps.check.outputs.ready == 'true'
         run: pip install -r requirements.txt
       - if: steps.check.outputs.ready == 'true'
-        run: |
-          args=""
-          for r in ${{ vars.FOREVER_REGIONS || 'us' }}; do args="$args --region $r"; done
-          python cli.py --db "$AHORACLE_DB_URL" forever $args
+        run: python cli.py --db "$AHORACLE_DB_URL" forever --region us --region eu --names 1500

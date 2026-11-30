@@ -116,6 +116,12 @@ watch(scanTimes, (t) => { if (factionStore.current === 'Neutral' && !t.Neutral) 
       </nav>
     </header>
 
+    <div v-if="isForever" class="mx-auto max-w-7xl px-4 pt-2 text-[11px]" style="color: var(--ink-2)">
+      <span class="num" style="color: var(--accent)">LIVE</span>
+      WoW Forever prices come straight from Blizzard's auction house API (refreshed about hourly) and
+      aren't stored, so there's no long-term price history; no scanning or uploads needed.
+    </div>
+
     <!-- Keyed on realm so every page reloads its data when the realm changes. -->
     <NuxtPage v-if="realmStore.loaded" :key="realmStore.key" />
   </div>

@@ -9,7 +9,7 @@ Commands:
     contributors List contributors (signed-in accounts, CLI keys, anonymous)
     ban          Block a contributor's uploads and revoke their keys (--undo to lift)
     realm        Show or correct a realm's flavor
-    forever      Pull WoW Forever auction houses from the Blizzard API
+    forever      WoW Forever houses (served live, not stored); --names fills item names
 
 Examples:
     python cli.py ingest --sv-file path/to/AHOracle.lua
@@ -19,8 +19,8 @@ Examples:
     python cli.py --db "$AHORACLE_DB_URL" contributors
     python cli.py --db "$AHORACLE_DB_URL" ban 42
     python cli.py realm doomhowl --flavor hardcore
-    python cli.py --db "$AHORACLE_DB_URL" forever --region us     # needs BLIZZARD_CLIENT_ID/SECRET
-    python cli.py forever --region eu --list                      # just show the houses
+    python cli.py forever --region us                             # needs BLIZZARD_CLIENT_ID/SECRET
+    python cli.py --db "$AHORACLE_DB_URL" forever --names 500
 """
 from __future__ import annotations
 
@@ -164,59 +164,47 @@ def cmd_realm(args) -> int:
     return 0
 
 
-FOREVER_EVENT_DAYS = 3   # hourly API snapshots: keep raw vanished listings briefly
-
-
 def cmd_forever(args) -> int:
-    from ahoracle import blizzard
-    from ahoracle.pipeline import ingest_scan
-    from ahoracle.realms import slugify
+    """WoW Forever is served live from the Blizzard API (ahoracle/live.py), so
+    nothing here stores market data: --list shows the houses, --names looks up
+    names for items on the Forever AH that dim_items doesn't know yet."""
+    from ahoracle import blizzard, live
 
     creds = blizzard.credentials()
     if creds is None:
         print("error: set BLIZZARD_CLIENT_ID and BLIZZARD_CLIENT_SECRET "
               "(a Battle.net developer app, https://develop.battle.net)", file=sys.stderr)
         return 1
-    failed = False
-    engine = None if args.list else _engine(args)
+    by_house = {hid: (rs, f) for rs, fs in live.HOUSES.items() for f, hid in fs.items()}
     for region in args.region or ["us"]:
         client = blizzard.Client(region, *creds)
         try:
-            if args.list:
+            if not args.names:
                 print(f"{region.upper()} rulesets: " + ", ".join(f"{i} {n!r}" for i, n in client.rulesets()))
+            items: set[int] = set()
+            for rs in live.OPEN_RULESETS if args.names else ():
+                for f, hid in live.HOUSES[rs].items():
+                    snap = client.snapshot(blizzard.House(region.upper(), hid, "", f"/data/wow/ruleset/{live.RULESET_IDS[rs]}/auctions/{hid}"))
+                    items |= {int(a["item"]["id"]) for a in (snap[1] if snap else []) if a.get("item")}
+            if not args.names:
                 for h in client.houses():
-                    print(f"{h.region} {h.id:>4}  {h.name:<40} -> {h.market or '? (ruleset unknown, skipped)'}"
-                          f" / {h.faction or '? (skipped)'}")
+                    rs, f = by_house.get(h.id, ("?", "?"))
+                    print(f"{h.region} {h.id:>4}  {h.name:<28} -> Forever {rs} / {f}")
                 continue
-            with Session(engine) as s:
-                def last_scan(name, faction):
-                    realm = s.scalar(select(DimRealm).where(DimRealm.region == region.upper(),
-                                                            DimRealm.slug == slugify(name)))
-                    return realm and s.scalar(
-                        select(func.max(ScanLog.scan_timestamp))
-                        .where(ScanLog.realm_id == realm.realm_id, ScanLog.faction == faction))
-
-                def ingest(scan):
-                    result = ingest_scan(s, scan, event_retention_days=FOREVER_EVENT_DAYS)
-                    s.commit()
-                    return result
-
-                for _ in blizzard.sync_region(client, last_scan, ingest):
-                    pass
-                if args.names:
-                    fill_item_names(s, client, args.names)
+            with Session(_engine(args)) as s:
+                fill_item_names(s, client, items, args.names)
         except blizzard.BlizzardError as e:
             print(f"error ({region}): {e}", file=sys.stderr)
-            failed = True
-    return 1 if failed else 0
+            return 1
+    return 0
 
 
-def fill_item_names(s: Session, client, limit: int) -> None:
-    """Name the items seen on the AH that dim_items has no name for: from the
-    bundled items.json first, then the Blizzard item API (up to `limit` calls)."""
+def fill_item_names(s: Session, client, item_ids: set[int], limit: int) -> None:
+    """Name items dim_items doesn't know: from the bundled items.json first,
+    then the Blizzard item API (up to `limit` calls)."""
     from ahoracle.market import _FALLBACK
     known = set(s.scalars(select(DimItem.item_id).where(DimItem.item_name.is_not(None))))
-    missing = sorted(set(s.scalars(select(LiveAuctionBook.item_id).distinct())) - known)
+    missing = sorted(item_ids - known)
     looked_up = found = 0
     for item_id in missing:
         name = _FALLBACK.get(item_id)
@@ -227,8 +215,7 @@ def fill_item_names(s: Session, client, limit: int) -> None:
         if name:
             s.merge(DimItem(item_id=item_id, item_name=name))
     s.commit()
-    if missing:
-        print(f"item names: {len(missing)} unnamed, {found} of {looked_up} found via the API")
+    print(f"item names: {len(missing)} unnamed, {found} of {looked_up} found via the API")
 
 
 def main() -> int:
@@ -264,12 +251,10 @@ def main() -> int:
     p.add_argument("--flavor", choices=sorted(FLAVORS))
     p.set_defaults(fn=cmd_realm)
 
-    p = sub.add_parser("forever", help="Pull WoW Forever auction houses from the Blizzard API")
-    p.add_argument("--region", action="append", choices=["us", "eu", "kr", "tw"],
-                   help="Repeatable; default us")
-    p.add_argument("--list", action="store_true", help="Only list the auction houses")
-    p.add_argument("--names", type=int, default=200, metavar="N",
-                   help="Look up up to N unknown item names per run (default 200, 0 = off)")
+    p = sub.add_parser("forever", help="WoW Forever (live from the Blizzard API): list houses, fill item names")
+    p.add_argument("--region", action="append", choices=["us", "eu"], help="Repeatable; default us")
+    p.add_argument("--names", type=int, default=0, metavar="N",
+                   help="Look up names for up to N unknown Forever items (stored in dim_items)")
     p.set_defaults(fn=cmd_forever)
 
     args = ap.parse_args()
