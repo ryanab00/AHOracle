@@ -23,6 +23,13 @@ body {
   @include faction-glow($alliance-blue);
 }
 
+.faction-neutral {
+  background-color: #2a2410;
+  border-color: #7a6420;
+  color: #e5c158;
+  @include faction-glow(#e5c158);
+}
+
 .scrollable-panel {
   @include custom-scrollbar;
   overflow-y: auto;

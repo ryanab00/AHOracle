@@ -1,0 +1,55 @@
+name: Forever auctions
+
+# Pulls WoW Forever auction houses from the Blizzard API into the production DB.
+# Blizzard refreshes the snapshots about once an hour. Unchanged houses are
+# skipped (If-Modified-Since), so an extra run costs almost nothing.
+#
+# Repo secrets: AHORACLE_DB_URL, BLIZZARD_CLIENT_ID, BLIZZARD_CLIENT_SECRET
+# Repo variable (optional): FOREVER_REGIONS, e.g. "us eu" (default "us")
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: forever-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      AHORACLE_DB_URL: ${{ secrets.AHORACLE_DB_URL }}
+      BLIZZARD_CLIENT_ID: ${{ secrets.BLIZZARD_CLIENT_ID }}
+      BLIZZARD_CLIENT_SECRET: ${{ secrets.BLIZZARD_CLIENT_SECRET }}
+    steps:
+      - name: Check secrets
+        id: check
+        working-directory: .
+        run: |
+          if [ -z "$AHORACLE_DB_URL" ] || [ -z "$BLIZZARD_CLIENT_ID" ] || [ -z "$BLIZZARD_CLIENT_SECRET" ]; then
+            echo "::notice::Forever sync is off: set AHORACLE_DB_URL, BLIZZARD_CLIENT_ID and BLIZZARD_CLIENT_SECRET repo secrets."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.ready == 'true'
+      - uses: actions/setup-python@v5
+        if: steps.check.outputs.ready == 'true'
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - if: steps.check.outputs.ready == 'true'
+        run: pip install -r requirements.txt
+      - if: steps.check.outputs.ready == 'true'
+        run: |
+          args=""
+          for r in ${{ vars.FOREVER_REGIONS || 'us' }}; do args="$args --region $r"; done
+          python cli.py --db "$AHORACLE_DB_URL" forever $args

@@ -405,8 +405,11 @@ def _upsert_item_names(session: Session, listings: list[dict]) -> None:
 
 
 def ingest_scan(session: Session, scan: dict, contributor_id: int | None = None,
-                now: int | None = None) -> dict:
-    """Ingest one full scan of one realm+faction AH. Caller commits."""
+                now: int | None = None, event_retention_days: int = RAW_EVENT_RETENTION_DAYS) -> dict:
+    """Ingest one full scan of one realm+faction AH. Caller commits.
+
+    `event_retention_days` can be shorter for this realm+faction: hourly API
+    snapshots of busy houses make far more vanished-listing rows than addon scans."""
     now = now or int(time.time())
     client = scan.get("client") or {}
     realm_info = scan["realm"]
@@ -464,6 +467,10 @@ def ingest_scan(session: Session, scan: dict, contributor_id: int | None = None,
 
     session.execute(delete(AuctionEventLog).where(
         AuctionEventLog.detected_at < now - RAW_EVENT_RETENTION_DAYS * DAY))
+    if event_retention_days < RAW_EVENT_RETENTION_DAYS:
+        session.execute(delete(AuctionEventLog).where(
+            AuctionEventLog.realm_id == realm.realm_id, AuctionEventLog.faction == faction,
+            AuctionEventLog.detected_at < now - event_retention_days * DAY))
 
     session.add(ScanLog(
         realm_id=realm.realm_id, faction=faction, scan_timestamp=scan_ts,

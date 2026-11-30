@@ -150,6 +150,31 @@ The web UI is built like a market terminal:
   on the site.
 - **Passive collection.** Browsing the AH saves the prices you see between full scans.
 
+### WoW Forever: straight from the Blizzard API
+
+Forever needs no scanning. Blizzard publishes its auction houses through the Game Data API,
+and an hourly GitHub Action (`.github/workflows/forever.yml`) pulls them with
+`python cli.py forever --region us`. Forever has rulesets instead of realms, so each
+auction house becomes one realm per Alliance / Horde / Blackwater (stored as Neutral). A
+house that hasn't changed since the last pull is skipped. Item names come from `items.json`
+and then the Blizzard item API.
+
+Classic Era realms (Whitemane, Doomhowl...) aren't in the API, so they still come from the
+addon.
+
+The Forever endpoints (`/data/wow/ruleset/{id}/auctions/...`, namespace `dynamic-forever-us`)
+are undocumented, so this may break if Blizzard changes them. To turn it on:
+
+1. Create a client at [develop.battle.net](https://develop.battle.net/access/clients). The
+   same client can handle Battle.net sign-in.
+2. Add repo secrets `BLIZZARD_CLIENT_ID`, `BLIZZARD_CLIENT_SECRET` and `AHORACLE_DB_URL`
+   (the production Neon URL).
+3. Optionally set the repo variable `FOREVER_REGIONS`, e.g. `us eu`.
+4. Run **Actions → Forever auctions → Run workflow** once.
+
+To preview the house names without touching a database, run
+`python cli.py forever --list --region us`.
+
 ## 📤 Contributing data
 
 - **Website:** the [Upload page](https://ahoracle.vercel.app/upload) takes a SavedVariables file
