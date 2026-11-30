@@ -7,12 +7,16 @@ Forever has no realms in the API. Auction houses hang off "rulesets":
     GET /data/wow/ruleset/{ruleset}/auctions/{house}     {id, name, auctions?: [...]}
     GET /data/wow/ruleset/{ruleset}/auctions/{house}/commodities   {auctions: [...]}
 
-These endpoints are undocumented (community findings, Nov 2026). Every ruleset
-returns the same houses, so we read one ruleset per region. Forever has no
-realms, just one megaserver per region, so a region's houses are filed as one
-realm, "Forever", one faction each (Alliance / Horde / Blackwater, stored as
-Neutral). Houses of the same faction that we can't tell apart by name are
-merged into one market.
+These endpoints are undocumented (community findings, Nov 2026). Forever has no
+realms: each region runs one megaserver per ruleset (Normal, PvP, RP, RP-PvP),
+each with its own Alliance / Horde / Blackwater houses (Blackwater is stored as
+Neutral). A market is filed as the realm "Forever <ruleset>".
+
+Which house belongs to which ruleset: if each ruleset's house index lists its
+own houses, that decides it. Early reports say every ruleset returns the same
+15 houses, in which case the house's name has to say its ruleset; houses we
+can't place are skipped (and shown by `cli.py forever --list`) rather than
+mixing two megaservers' prices.
 
 Classic Era realms (Doomhowl, Whitemane...) are not in the API; those still come
 from the addon.
@@ -32,11 +36,10 @@ from typing import Callable, Iterator
 
 import httpx
 
-from .realms import FOREVER_MARKET
+from .realms import FOREVER_MARKET, canonical_ruleset
 
 TOKEN_URL = "https://oauth.battle.net/token"
 REGIONS = ("us", "eu", "kr", "tw")
-DEFAULT_RULESET = 2           # "Normal"; any valid ruleset returns the same houses
 FLAVOR_INTERFACE = 16001      # makes derive_flavor() file these realms as "forever"
 
 TIME_LEFT = {"SHORT": 1, "MEDIUM": 2, "LONG": 3, "VERY_LONG": 4}
@@ -62,6 +65,7 @@ class House:
     id: int
     name: str
     href: str
+    ruleset: str | None = None     # canonical: Normal / PvP / RP / RP-PvP
 
     @property
     def faction(self) -> str | None:
@@ -69,23 +73,18 @@ class House:
         return next((_FACTION_WORDS[w] for w in words if w in _FACTION_WORDS), None)
 
     @property
-    def market(self) -> str:
-        """Realm name for this house. Forever is one megaserver per region, so
-        this is "Forever", plus whatever else the house name says once faction
-        and filler words are removed (e.g. a ruleset, if Blizzard keeps
-        separate AHs per ruleset)."""
-        drop = set(_FACTION_WORDS) | {"auction", "house", "auctions", "ah", "forever"}
-        words = [w for w in re.split(r"[\s\-_:()]+", self.name) if w and w.lower() not in drop]
-        return " ".join([FOREVER_MARKET, *words])
+    def market(self) -> str | None:
+        """Realm name for this house's megaserver, or None if its ruleset is unknown."""
+        return f"{FOREVER_MARKET} {self.ruleset}" if self.ruleset else None
 
 
 class Client:
     def __init__(self, region: str, client_id: str, client_secret: str,
-                 http: httpx.Client | None = None, ruleset: int = DEFAULT_RULESET):
+                 http: httpx.Client | None = None):
         region = region.lower()
         if region not in REGIONS:
             raise ValueError(f"region must be one of {REGIONS}")
-        self.region, self.ruleset = region, ruleset
+        self.region = region
         self.base = f"https://{region}.api.blizzard.com"
         self.http = http or httpx.Client(timeout=120, headers={"Accept-Encoding": "gzip"})
         self._auth = (client_id, client_secret)
@@ -116,18 +115,41 @@ class Client:
             time.sleep(2 ** attempt)
         return r
 
-    def houses(self) -> list[House]:
-        r = self.get(f"/data/wow/ruleset/{self.ruleset}/auctions/index")
+    def _list(self, path: str) -> list[dict]:
+        r = self.get(path)
         if r.status_code != 200:
-            raise BlizzardError(f"house index: HTTP {r.status_code}")
+            raise BlizzardError(f"{path}: HTTP {r.status_code}")
+        body = r.json()
+        return next((v for v in body.values() if isinstance(v, list)), [])
+
+    def rulesets(self) -> list[tuple[int, str]]:
+        """[(ruleset id, name)] for the region, e.g. (1, 'PvP')."""
+        return [(int(x["id"]), _text(x.get("name")) or str(x["id"]))
+                for x in self._list("/data/wow/ruleset/index") if "id" in x]
+
+    def ruleset_houses(self, ruleset_id: int) -> list[House]:
         out = []
-        for h in r.json().get("auctions") or r.json().get("auction_houses") or []:
-            href = (h.get("key") or {}).get("href") or f"/data/wow/ruleset/{self.ruleset}/auctions/{h['id']}"
-            name = h.get("name")
-            if isinstance(name, dict):   # localized form: {"en_US": "..."}
-                name = name.get("en_US") or next(iter(name.values()), "")
-            out.append(House(self.region.upper(), int(h["id"]), str(name or f"House {h['id']}"), href))
+        for h in self._list(f"/data/wow/ruleset/{ruleset_id}/auctions/index"):
+            href = (h.get("key") or {}).get("href") or f"/data/wow/ruleset/{ruleset_id}/auctions/{h['id']}"
+            out.append(House(self.region.upper(), int(h["id"]), _text(h.get("name")) or f"House {h['id']}", href))
         return out
+
+    def houses(self) -> list[House]:
+        """Every house in the region, each tagged with its ruleset when we can tell."""
+        per_ruleset = {rid: (canonical_ruleset(name), self.ruleset_houses(rid))
+                       for rid, name in self.rulesets()}
+        seen_in: dict[int, set] = {}
+        houses: dict[int, House] = {}
+        for rid, (ruleset, hs) in per_ruleset.items():
+            for h in hs:
+                seen_in.setdefault(h.id, set()).add(ruleset)
+                houses.setdefault(h.id, h)
+        for h in houses.values():
+            # Listed under one ruleset only: that's its megaserver. Listed under
+            # several (the reported behaviour): only its name can say.
+            only = seen_in[h.id]
+            h.ruleset = next(iter(only)) if len(only) == 1 and None not in only else canonical_ruleset(h.name)
+        return sorted(houses.values(), key=lambda h: h.id)
 
     def snapshot(self, house: House, since: int | None = None) -> tuple[int, list[dict]] | None:
         """(timestamp, raw auctions incl. commodities) for a house, or None if
@@ -159,6 +181,13 @@ class Client:
         if isinstance(name, dict):
             name = name.get("en_US")
         return str(name)[:100] if name else None
+
+
+def _text(v) -> str:
+    """Names come as a string, or localized as {"en_US": "..."}."""
+    if isinstance(v, dict):
+        v = v.get("en_US") or next(iter(v.values()), "")
+    return str(v or "")
 
 
 def last_modified(r: httpx.Response) -> int:
@@ -209,8 +238,9 @@ def sync_region(client: Client, last_scan: Callable[[str, str], int | None],
     `last_scan(realm_name, faction)` gives our latest scan timestamp."""
     groups: dict[tuple[str, str], list[House]] = {}
     for house in client.houses():
-        if house.faction is None:
-            log(f"skip {house.region} {house.name!r} (id {house.id}): no faction in its name")
+        if house.faction is None or house.market is None:
+            why = "faction" if house.faction is None else "ruleset"
+            log(f"skip {house.region} {house.name!r} (id {house.id}): can't tell its {why}")
         else:
             groups.setdefault((house.market, house.faction), []).append(house)
 

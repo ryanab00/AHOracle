@@ -183,8 +183,10 @@ def cmd_forever(args) -> int:
         client = blizzard.Client(region, *creds)
         try:
             if args.list:
+                print(f"{region.upper()} rulesets: " + ", ".join(f"{i} {n!r}" for i, n in client.rulesets()))
                 for h in client.houses():
-                    print(f"{h.region} {h.id:>4}  {h.name:<40} -> {h.market} / {h.faction or '?'}")
+                    print(f"{h.region} {h.id:>4}  {h.name:<40} -> {h.market or '? (ruleset unknown, skipped)'}"
+                          f" / {h.faction or '? (skipped)'}")
                 continue
             with Session(engine) as s:
                 def last_scan(name, faction):

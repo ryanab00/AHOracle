@@ -30,16 +30,44 @@ FLAVORS = {"era", "hardcore", "sod", "anniversary", "forever", "tbc", "unknown"}
 FOREVER_INTERFACE = range(16000, 20000)
 
 
-# Forever has no realms: one megaserver per region (continent). Its market is
-# filed as one realm per region, "US-Forever"; the Blizzard API import may add
-# a qualifier if the megaserver turns out to keep separate AHs per ruleset.
+# Forever has no realms. Each region (continent) runs one megaserver per
+# ruleset (Normal, PvP, RP, RP-PvP), and each has its own auction houses. A
+# Forever market is filed as the realm "Forever <ruleset>", e.g. US-Forever PvP.
 FOREVER_MARKET = "Forever"
+RULESETS = ("Normal", "PvP", "RP", "RP-PvP")
+
+
+def canonical_ruleset(text: str | None) -> str | None:
+    """'Roleplay PvP' / 'RPPvP' -> 'RP-PvP', 'PvE' -> 'Normal'; None if unknown."""
+    words = set(re.findall(r"[a-z]+", str(text or "").lower()))
+    compact = re.sub(r"[^a-z]", "", str(text or "").lower())
+    rp = bool(words & {"rp", "roleplay", "roleplaying"}) or compact in ("rppvp", "roleplaypvp")
+    pvp = "pvp" in words or compact.endswith("pvp")
+    if rp and pvp:
+        return "RP-PvP"
+    if rp:
+        return "RP"
+    if pvp:
+        return "PvP"
+    if words & {"normal", "pve", "standard"}:
+        return "Normal"
+    return None
+
+
+def _shard_ruleset(shard: str) -> str | None:
+    """'CAMWOWEU4Realm6PvP' -> 'PvP', '...Realm2RPPvP' -> 'RP-PvP'."""
+    m = re.search(r"(roleplaypvp|rppvp|roleplay|rp|pvp|pve|normal)$", str(shard).lower())
+    return canonical_ruleset({"rppvp": "rp pvp", "roleplaypvp": "rp pvp"}.get(m.group(1), m.group(1))) if m else None
 
 
 def forever_market_name(name: str) -> str:
     """A Forever client reports its shard (e.g. 'CAMWOWEU4Realm6PvP') as the
-    realm; every shard shares the region's AH, so file it under 'Forever'."""
-    return name if str(name).lower().startswith("forever") else FOREVER_MARKET
+    realm. Every shard of a ruleset shares that megaserver's AH, so file it
+    under 'Forever <ruleset>' ('Forever' alone if the ruleset can't be read)."""
+    if str(name).lower().startswith("forever"):
+        return name
+    ruleset = _shard_ruleset(name)
+    return f"{FOREVER_MARKET} {ruleset}" if ruleset else FOREVER_MARKET
 
 
 def slugify(name: str) -> str:

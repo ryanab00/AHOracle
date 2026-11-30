@@ -154,10 +154,16 @@ The web UI is built like a market terminal:
 
 Forever needs no scanning. Blizzard publishes its auction houses through the Game Data API,
 and an hourly GitHub Action (`.github/workflows/forever.yml`) pulls them with
-`python cli.py forever --region us`. Forever has no realms, just one megaserver per region, so
-each region is one realm on the site ("US · Forever") with Alliance, Horde and Blackwater
-(stored as Neutral) auction houses. Addon scans from a Forever client report a shard name
-(e.g. `CAMWOWEU4Realm6PvP`); those are filed under the same "Forever" realm. A
+`python cli.py forever --region us`. Forever has no realms. Each region runs one megaserver
+per ruleset (Normal, PvP, RP, RP-PvP), and each has its own Alliance, Horde and Blackwater
+(stored as Neutral) auction houses. Each one shows up on the site as a realm, e.g.
+"US · Forever PvP". Addon scans from a Forever client report a shard name such as
+`CAMWOWEU4Realm6PvP`; its ruleset suffix files it under the same megaserver.
+
+Houses are matched to rulesets from each ruleset's house list. Early reports say every
+ruleset lists all 15 houses; if so, the house name has to name the ruleset. A house that
+can't be placed is skipped rather than mixed into the wrong market, and `--list` shows
+which ones those are. A
 house that hasn't changed since the last pull is skipped. Item names come from `items.json`
 and then the Blizzard item API.
 
