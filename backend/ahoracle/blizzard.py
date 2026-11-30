@@ -8,9 +8,11 @@ Forever has no realms in the API. Auction houses hang off "rulesets":
     GET /data/wow/ruleset/{ruleset}/auctions/{house}/commodities   {auctions: [...]}
 
 These endpoints are undocumented (community findings, Nov 2026). Every ruleset
-returns the same houses, so we read one ruleset per region. Each house is one
-faction's AH (Alliance / Horde / Blackwater, which we store as Neutral); houses
-whose names differ only by faction are filed under one realm.
+returns the same houses, so we read one ruleset per region. Forever has no
+realms, just one megaserver per region, so a region's houses are filed as one
+realm, "Forever", one faction each (Alliance / Horde / Blackwater, stored as
+Neutral). Houses of the same faction that we can't tell apart by name are
+merged into one market.
 
 Classic Era realms (Doomhowl, Whitemane...) are not in the API; those still come
 from the addon.
@@ -29,6 +31,8 @@ from email.utils import parsedate_to_datetime
 from typing import Callable, Iterator
 
 import httpx
+
+from .realms import FOREVER_MARKET
 
 TOKEN_URL = "https://oauth.battle.net/token"
 REGIONS = ("us", "eu", "kr", "tw")
@@ -66,11 +70,13 @@ class House:
 
     @property
     def market(self) -> str:
-        """Realm name for this house: its name without faction / filler words.
-        Houses of one market differ only by faction, so they share this."""
-        drop = set(_FACTION_WORDS) | {"auction", "house", "auctions", "ah"}
+        """Realm name for this house. Forever is one megaserver per region, so
+        this is "Forever", plus whatever else the house name says once faction
+        and filler words are removed (e.g. a ruleset, if Blizzard keeps
+        separate AHs per ruleset)."""
+        drop = set(_FACTION_WORDS) | {"auction", "house", "auctions", "ah", "forever"}
         words = [w for w in re.split(r"[\s\-_:()]+", self.name) if w and w.lower() not in drop]
-        return " ".join(words) or f"House {self.id}"
+        return " ".join([FOREVER_MARKET, *words])
 
 
 class Client:
@@ -199,22 +205,34 @@ def scan_for(house: House, ts: int, auctions: list[dict]) -> dict | None:
 
 def sync_region(client: Client, last_scan: Callable[[str, str], int | None],
                 ingest: Callable[[dict], dict], log: Callable[[str], None] = print) -> Iterator[dict]:
-    """Fetch every house in the region and ingest the ones that changed.
+    """Fetch the region's houses and ingest each market+faction that changed.
     `last_scan(realm_name, faction)` gives our latest scan timestamp."""
+    groups: dict[tuple[str, str], list[House]] = {}
     for house in client.houses():
         if house.faction is None:
             log(f"skip {house.region} {house.name!r} (id {house.id}): no faction in its name")
+        else:
+            groups.setdefault((house.market, house.faction), []).append(house)
+
+    for (market, faction), houses in groups.items():
+        since = last_scan(market, faction)
+        label = f"{client.region.upper()} {market} {faction}"
+        snaps = {h.id: client.snapshot(h, since=since) for h in houses}
+        if all(v is None for v in snaps.values()):
+            log(f"{label}: unchanged")
             continue
-        snap = client.snapshot(house, since=last_scan(house.market, house.faction))
-        if snap is None:
-            log(f"{house.region} {house.name}: unchanged")
-            continue
-        ts, auctions = snap
+        # Something changed: the market is all of its houses, so fetch the rest in full.
+        for h in houses:
+            if snaps[h.id] is None:
+                snaps[h.id] = client.snapshot(h)
+        got = [v for v in snaps.values() if v]
+        auctions = [a for _, a in got for a in a]
+        if len(houses) > 1:
+            log(f"{label}: merging houses {', '.join(f'{h.id} {h.name!r}' for h in houses)}")
         if not auctions:
-            log(f"{house.region} {house.name}: empty")
+            log(f"{label}: empty")
             continue
-        result = ingest(scan_for(house, ts, auctions))
-        log(f"{house.region} {house.name} -> {result.get('realm')} {house.faction}: "
-            f"{result.get('listings', 0)} listings, {result.get('sold', 0)} sold"
+        result = ingest(scan_for(houses[0], max(ts for ts, _ in got), auctions))
+        log(f"{label}: {result.get('listings', 0)} listings, {result.get('sold', 0)} sold"
             + (f" (skipped: {result['skipped']})" if result.get("skipped") else ""))
         yield result

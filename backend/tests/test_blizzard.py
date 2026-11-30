@@ -11,12 +11,14 @@ from ahoracle.pipeline import ingest_scan
 T0 = 1_795_000_000
 
 HOUSES = {
-    110: "Mirage Alliance", 113: "Mirage Horde", 116: "Mirage Blackwater",
-    112: "Empty Alliance",
+    110: "Alliance", 113: "Horde", 116: "Blackwater",
+    111: "Alliance Auction House",     # same market + faction as 110: merged
+    112: "Empty Alliance",             # its own (empty) market, "Forever Empty"
 }
 AUCTIONS = {
     110: [{"id": 1, "item": {"id": 2589}, "quantity": 20, "buyout": 2001, "time_left": "VERY_LONG"},
           {"id": 2, "item": {"id": 2589}, "quantity": 1, "bid": 50, "time_left": "SHORT"}],  # bid only
+    111: [{"id": 5, "item": {"id": 2589}, "quantity": 1, "buyout": 90, "time_left": "LONG"}],
     113: [{"id": 3, "item": {"id": 12359}, "quantity": 5, "buyout": 5000, "time_left": "LONG"}],
     116: [{"id": 4, "item": {"id": 4306}, "quantity": 1, "buyout": 300, "time_left": "MEDIUM"}],
 }
@@ -67,9 +69,9 @@ def run(session, http):
 
 
 def test_house_names_split_into_market_and_faction():
-    h = blizzard.House("US", 116, "Mirage Blackwater Auction House", "")
-    assert (h.market, h.faction) == ("Mirage", "Neutral")
-    assert blizzard.House("US", 1, "Alliance", "").market == "House 1"
+    h = blizzard.House("US", 116, "Blackwater Auction House", "")
+    assert (h.market, h.faction) == ("Forever", "Neutral")
+    assert blizzard.House("US", 1, "PvP Alliance", "").market == "Forever PvP"
     assert blizzard.House("US", 1, "Mystery", "").faction is None
 
 
@@ -85,10 +87,12 @@ def test_sync_files_houses_as_forever_realm(session):
     results = run(session, fake_api())
     assert len(results) == 3                       # the empty house is skipped
     realm = session.scalar(select(DimRealm))
-    assert (realm.region, realm.name, realm.flavor) == ("US", "Mirage", "forever")
+    assert (realm.region, realm.name, realm.flavor) == ("US", "Forever", "forever")
     rows = {(r.faction, r.item_id): r for r in session.scalars(select(LiveAuctionBook))}
     assert set(rows) == {("Alliance", 2589), ("Alliance", 2770), ("Horde", 12359), ("Neutral", 4306)}
-    assert rows[("Alliance", 2589)].unit_buyout_price == 101
+    alliance_linen = sorted(r.unit_buyout_price for r in session.scalars(select(LiveAuctionBook))
+                            if r.faction == "Alliance" and r.item_id == 2589)
+    assert alliance_linen == [90, 101]          # both Alliance houses, one market
     assert rows[("Alliance", 2770)].stack_size == 40
     assert {s.scan_timestamp for s in session.scalars(select(ScanLog))} == {T0}
 
@@ -108,3 +112,14 @@ def test_item_name_lookup():
     client = blizzard.Client("us", "id", "secret", http=fake_api())
     assert client.item_name(2589) == "Linen Cloth"
     assert client.item_name(720) is None
+
+
+def test_forever_addon_scans_join_the_megaserver(session):
+    # A Forever client reports its shard; the API import uses "Forever". Same market.
+    from conftest import make_scan
+    scan = make_scan(T0, [(2589, "Bob", 20, 100, 4)], faction="Alliance",
+                     realm="CAMWOWEU4Realm6PvP", region="EU", interface=16001)
+    scan["realm"]["connected"] = ["CAMWOWEU4Realm7PvE"]
+    ingest_scan(session, scan)
+    realms = list(session.scalars(select(DimRealm)))
+    assert [(r.region, r.name, r.flavor) for r in realms] == [("EU", "Forever", "forever")]

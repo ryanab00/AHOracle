@@ -30,6 +30,18 @@ FLAVORS = {"era", "hardcore", "sod", "anniversary", "forever", "tbc", "unknown"}
 FOREVER_INTERFACE = range(16000, 20000)
 
 
+# Forever has no realms: one megaserver per region (continent). Its market is
+# filed as one realm per region, "US-Forever"; the Blizzard API import may add
+# a qualifier if the megaserver turns out to keep separate AHs per ruleset.
+FOREVER_MARKET = "Forever"
+
+
+def forever_market_name(name: str) -> str:
+    """A Forever client reports its shard (e.g. 'CAMWOWEU4Realm6PvP') as the
+    realm; every shard shares the region's AH, so file it under 'Forever'."""
+    return name if str(name).lower().startswith("forever") else FOREVER_MARKET
+
+
 def slugify(name: str) -> str:
     """'Doomhowl' -> 'doomhowl', "Mirage Raceway" -> 'mirage-raceway'."""
     s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")

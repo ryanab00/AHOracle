@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 from .models import (
     AuctionEventLog, CapturedRecipe, DimItem, ImportLog, LiveAuctionBook, MarketDaily, ScanLog,
 )
-from .realms import derive_flavor, get_or_create_realm, link_connected
+from .realms import derive_flavor, forever_market_name, get_or_create_realm, link_connected
 
 DAY = 86400
 
@@ -416,13 +416,13 @@ def ingest_scan(session: Session, scan: dict, contributor_id: int | None = None,
     faction = scan["faction"]
     scan_ts = int(scan["scan_timestamp"])
 
-    realm = get_or_create_realm(
-        session, realm_info["region"], realm_info["name"],
-        derive_flavor(client.get("interface"), client.get("season"), client.get("hardcore")),
-        resolve=False,
-    )
+    flavor = derive_flavor(client.get("interface"), client.get("season"), client.get("hardcore"))
+    name, connected = realm_info["name"], realm_info.get("connected")
+    if flavor == "forever":   # megaserver: shards aren't realms
+        name, connected = forever_market_name(name), None
+    realm = get_or_create_realm(session, realm_info["region"], name, flavor, resolve=False)
     # Connected realms share one AH: file the scan under the cluster's market realm.
-    realm = link_connected(session, realm, realm_info.get("connected"))
+    realm = link_connected(session, realm, connected)
     summary = {"realm": f"{realm.region}-{realm.name}", "faction": faction,
                "scan_timestamp": scan_ts, "zone": scan.get("zone")}
 
