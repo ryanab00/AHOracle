@@ -157,6 +157,10 @@ def recipes() -> dict[int, dict]:
                 "output_qty": legacy.get(int(item), 1),
                 "reagents": {int(k): int(v) for k, v in reagents.items()},
                 "skill": int(r.get("requiredSkill") or 0),
+                # Skill-up colors: orange (always) from [0], yellow [1], green [2], grey [3].
+                "difficulty": [int(x) for x in (r.get("difficulty") or [])][:4] or None,
+                # Learned from a recipe item (vendor or drop) rather than a trainer.
+                "recipe_item_id": int(r["itemId"]) if r.get("itemId") else None,
             }
     return out
 

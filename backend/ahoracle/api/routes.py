@@ -18,7 +18,7 @@ from ahoracle.models import (
     ScanLog,
 )
 from ahoracle.api.deps import get_db, get_realm
-from ahoracle import crafting, dmf, market
+from ahoracle import crafting, dmf, leveling, market
 from ahoracle.export import realm_export
 from ahoracle.realms import find_realm
 
@@ -68,6 +68,27 @@ def get_professions(
     return {"professions": cat.professions(),
             "recorded": sum(1 for r in cat.recipes.values() if r.get("captured")),
             "recipes": crafting.price_recipes(db, realm.realm_id, faction, rs, crafts, cat)}
+
+
+@router.get("/v1/crafting/leveling")
+def crafting_leveling(
+    profession: str = "Alchemy",
+    start: int = Query(1, ge=1, le=299),
+    target: int = Query(300, ge=2, le=300),
+    resale: bool = False,
+    recipe_items: bool = False,
+    faction: str = "Horde",
+    realm: DimRealm = Depends(get_realm),
+    db: Session = Depends(get_db),
+):
+    """Cheapest path to level a profession from `start` to `target` at current prices."""
+    profs = [p for p in crafting.catalog(db, realm.flavor).professions() if p not in leveling.UNPLANNABLE]
+    if profession not in profs:
+        raise HTTPException(404, f"Unknown or unplannable profession; one of {profs}")
+    if target <= start:
+        raise HTTPException(422, "target must be above start")
+    return {"professions": profs, **leveling.plan(db, realm.realm_id, faction, realm.flavor, profession,
+                                                  start, target, resale, recipe_items)}
 
 
 @router.get("/arbitrage")

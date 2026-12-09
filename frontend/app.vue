@@ -25,6 +25,7 @@ const links = [
   { to: '/auctions', code: 'AH', label: 'Auction House' },
   { to: '/consumables', code: 'CON', label: 'Consumables' },
   { to: '/professions', code: 'PROF', label: 'Professions' },
+  { to: '/leveling', code: 'LVL', label: 'Leveling' },
   { to: '/arbitrage', code: 'ARB', label: 'Arbitrage' },
   { to: '/health', code: 'DATA', label: 'Data health' },
   { to: '/upload', code: 'UP', label: 'Upload' },
