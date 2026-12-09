@@ -190,15 +190,20 @@ def test_old_raw_events_are_pruned(session):
 
 def test_whitemane_cluster_scans_file_under_whitemane(session):
     """Classic Era doesn't report connected realms, so the cluster map does."""
-    r = pipeline.ingest_scan(session, make_scan(T0, [(13463, "A", 20, 100, 4)],
-                                                realm="Thunderfury", interface=11509))
-    assert r["realm"] == "US-Whitemane"
-    r2 = pipeline.ingest_scan(session, make_scan(T0 + 3600, [(13463, "A", 20, 100, 4)],
-                                                 realm="Rattlegore", interface=11509))
-    assert r2["realm"] == "US-Whitemane"
+    scan = make_scan(T0, [(13463, "A", 20, 100, 4)], realm="Thunderfury", interface=11509)
+    scan["realm"]["connected"] = ["Anathema", "ArcaniteReaper", "Whitemane"]   # as the client reports it
+    r = pipeline.ingest_scan(session, scan)
+    assert r["realm"] == "US-Whitemane Cluster"
+    r2 = pipeline.ingest_scan(session, make_scan(T0 + 3600, [(2589, "B", 20, 50, 4)],
+                                                 realm="Arcanite Reaper", interface=11509))
+    assert r2["realm"] == "US-Whitemane Cluster" and r2["vanished"] == 1   # same AH as Thunderfury's scan
     from ahoracle.realms import cluster_names, find_realm
     market = find_realm(session, "US", "thunderfury")
-    assert market.name == "Whitemane" and len(cluster_names(session, market)) == 10
+    assert (market.name, market.slug) == ("Whitemane Cluster", "whitemane-cluster")
+    assert find_realm(session, "US", "whitemane-cluster").realm_id == market.realm_id
+    names = cluster_names(session, market)
+    assert {"Thunderfury", "Arcanite Reaper", "Smolderweb"} <= set(names) and "ArcaniteReaper" not in names
+    assert len(names) == 11   # the 10 realms + the cluster's own market row
     # Same name on another flavor (e.g. a Hardcore realm) isn't pulled in.
     r3 = pipeline.ingest_scan(session, make_scan(T0, [(13463, "A", 20, 100, 4)], realm="Doomhowl",
                                                  interface=11509, hardcore=True))

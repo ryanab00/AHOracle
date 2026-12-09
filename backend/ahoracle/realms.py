@@ -67,20 +67,31 @@ def market_realm(session: Session, realm: DimRealm) -> DimRealm:
     return realm
 
 
-# Connected-realm clusters the game client doesn't report (GetAutoCompleteRealms
-# comes back empty on Classic Era), keyed by (region, flavor), hub first. The
-# hub names the market. Whitemane's is the US Era PvP cluster from the 2021
-# realm connections.
-KNOWN_CLUSTERS: dict[tuple[str, str], list[list[str]]] = {
-    ("US", "era"): [["Whitemane", "Anathema", "Arcanite Reaper", "Bigglesworth", "Blaumeux",
-                     "Fairbanks", "Kurinnaxx", "Rattlegore", "Smolderweb", "Thunderfury"]],
+# Named clusters. The game reports a realm's connected realms with each scan
+# (GetAutoCompleteRealms); a cluster listed here gets a market row of its own,
+# named after the cluster, instead of borrowing one member realm's name. The
+# member list is the game's own (from a Thunderfury scan, Dec 2026) and is only
+# a fallback for scans that report none.
+KNOWN_CLUSTERS: dict[tuple[str, str], dict[str, list[str]]] = {
+    ("US", "era"): {
+        "Whitemane Cluster": ["Whitemane", "Anathema", "Arcanite Reaper", "Bigglesworth", "Blaumeux",
+                              "Fairbanks", "Kurinnaxx", "Rattlegore", "Smolderweb", "Thunderfury"],
+    },
 }
 
 
-def known_cluster(region: str, flavor: str, name: str) -> list[str] | None:
-    for cluster in KNOWN_CLUSTERS.get((normalize_region(region), flavor), []):
-        if slugify(name) in {slugify(n) for n in cluster}:
-            return cluster
+def realm_key(name: str) -> str:
+    """Spelling-insensitive key: the client reports 'ArcaniteReaper' and "Sul'thraze"
+    as 'Sulthraze' in connected lists, but 'Arcanite Reaper' as the realm name."""
+    return re.sub(r"[^a-z0-9]", "", str(name).lower())
+
+
+def known_cluster(region: str, flavor: str, names) -> tuple[str, list[str]] | None:
+    """(market name, members) of the named cluster any of `names` belongs to."""
+    keys = {realm_key(n) for n in names}
+    for market, members in KNOWN_CLUSTERS.get((normalize_region(region), flavor), {}).items():
+        if keys & {realm_key(m) for m in members}:
+            return market, members
     return None
 
 
@@ -92,18 +103,25 @@ def link_connected(session: Session, realm: DimRealm, connected: list[str] | Non
     realms not seen before are created so a later scan from them lands in the
     same market.
     """
-    names = {str(n).strip() for n in (connected or []) if str(n).strip()} - {realm.name}
-    known = known_cluster(realm.region, realm.flavor, realm.name)
+    names = {str(n).strip() for n in (connected or []) if str(n).strip()}
+    known = known_cluster(realm.region, realm.flavor, names | {realm.name})
     if known:
-        names |= {n for n in known if slugify(n) != realm.slug}
+        names |= set(known[1])
+    names = {n for n in names if realm_key(n) != realm_key(realm.name)}
+    if known:
+        hub = get_or_create_realm(session, realm.region, known[0], realm.flavor, resolve=False)
+        for r in [realm] + [get_or_create_realm(session, realm.region, n, realm.flavor, resolve=False)
+                            for n in sorted(names)]:
+            r.market_realm_id = hub.realm_id
+        session.flush()
+        return hub
     if not names:
         return market_realm(session, realm)
     group = [realm] + [get_or_create_realm(session, realm.region, n, realm.flavor, resolve=False)
                        for n in sorted(names)]
     markets = [market_realm(session, r) for r in group]
     existing = [m for m, r in zip(markets, group) if m.realm_id != r.realm_id]
-    hub = next((r for r in group if known and r.slug == slugify(known[0])), None)
-    market = min(existing, key=lambda r: r.realm_id) if existing else hub or min(group, key=lambda r: r.realm_id)
+    market = min(existing or group, key=lambda r: r.realm_id)
     for r in group:
         r.market_realm_id = None if r.realm_id == market.realm_id else market.realm_id
     session.flush()
@@ -125,6 +143,12 @@ def get_or_create_realm(session: Session, region: str, name: str, flavor: str,
     realm = session.scalar(
         select(DimRealm).where(DimRealm.region == region, DimRealm.slug == slug)
     )
+    if realm is None:   # same realm spelled without spaces/apostrophes ("ArcaniteReaper")
+        key = realm_key(name)
+        realm = next((r for r in session.scalars(select(DimRealm).where(DimRealm.region == region))
+                      if realm_key(r.name) == key), None)
+        if realm is not None and len(name) > len(realm.name):   # keep the spaced spelling
+            realm.name, realm.slug = name, slug
     if realm is None:
         realm = DimRealm(region=region, name=name, slug=slug,
                          flavor=flavor, first_seen=int(time.time()))

@@ -112,17 +112,17 @@ def test_new_recipe_is_priced(session):
 
 
 def test_connected_realms_share_one_market(session):
-    s1 = make_scan(1795900000, [(13463, "Bob", 5, 2000, 4)], realm="Whitemane")
-    s1["realm"]["connected"] = ["Fairbanks", "Blaumeux"]
+    s1 = make_scan(1795900000, [(13463, "Bob", 5, 2000, 4)], realm="Mankrik")
+    s1["realm"]["connected"] = ["Pagle", "Westfall"]
     r1 = ingest_scan(session, s1, now=1795900000)
-    assert r1["realm"] == "US-Whitemane"
-    # A later scan from a connected realm (no connected list) files under Whitemane.
-    s2 = make_scan(1795903600, [(13463, "Bob", 5, 1900, 4)], realm="Fairbanks")
-    assert ingest_scan(session, s2, now=1795903600)["realm"] == "US-Whitemane"
+    assert r1["realm"] == "US-Mankrik"
+    # A later scan from a connected realm (no connected list) files under Mankrik.
+    s2 = make_scan(1795903600, [(13463, "Bob", 5, 1900, 4)], realm="Pagle")
+    assert ingest_scan(session, s2, now=1795903600)["realm"] == "US-Mankrik"
     session.commit()
 
-    assert find_realm(session, "US", "fairbanks").name == "Whitemane"
+    assert find_realm(session, "US", "pagle").name == "Mankrik"
     rows = {r.name: r.market_realm_id for r in session.scalars(select(DimRealm))}
-    market = find_realm(session, "US", "whitemane").realm_id
-    assert rows.pop("Whitemane") is None and set(rows.values()) == {market}
-    assert {"Fairbanks", "Blaumeux"} <= rows.keys()
+    market = find_realm(session, "US", "mankrik").realm_id
+    assert rows.pop("Mankrik") is None and set(rows.values()) == {market}
+    assert {"Pagle", "Westfall"} <= rows.keys()

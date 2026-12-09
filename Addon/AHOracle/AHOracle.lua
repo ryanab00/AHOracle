@@ -4,7 +4,7 @@ local A = _G.AHOracle or {}
 _G.AHOracle = A
 
 A.name    = "AHOracle"
-A.version = "1.6.0"
+A.version = "1.7.0"
 
 A.STATE = { IDLE = 0, SCANNING = 1, COMPLETE = 2 }
 
