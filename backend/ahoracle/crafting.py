@@ -26,7 +26,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import market
-from .models import CapturedRecipe, LiveAuctionBook, MarketDaily
+from .models import CapturedRecipe, DimItem, LiveAuctionBook, MarketDaily
 from .sources.luasv import _Parser
 
 DATA = Path(__file__).resolve().parent.parent / "data" / "professions"
@@ -36,15 +36,90 @@ LEGACY_RECIPES = Path(__file__).resolve().parent / "api" / "recipes.json"
 AH_CUT = {"Alliance": 0.05, "Horde": 0.05, "Neutral": 0.15}
 MAX_DEPTH = 6
 
-# Raid/endgame consumables shown on the Consumables page.
-CONSUMABLE_IDS = [
-    13510, 13511, 13512, 13513, 13506,                     # flasks
-    13446, 13444, 3387, 5634, 13442, 20007, 20004, 9030,   # potions
-    13457, 13456, 13458, 13459, 13461, 13455,              # protection / stoneshield
-    13452, 13454, 9206, 13445, 3825, 9187, 9155, 21546,    # elixirs
-    20452, 13928, 13931, 18254, 21023, 13935,              # food
-    18262, 12404, 20749, 20748, 18641, 10646, 8956,        # weapon buffs, explosives
-]
+# Raid consumables: item -> (type, roles that use it). "all" = everyone.
+TANK, MELEE, CASTER, HEALER = "tank", "melee", "caster", "healer"
+RAID_CONSUMABLES: dict[int, tuple[str, tuple[str, ...]]] = {
+    13510: ("flask", (TANK, "all")), 13511: ("flask", (CASTER, HEALER)), 13512: ("flask", (CASTER,)),
+    13513: ("flask", ("all",)), 13506: ("flask", ("all",)),
+    13446: ("potion", ("all",)), 13444: ("potion", (CASTER, HEALER)), 3387: ("potion", ("all",)),
+    5634: ("potion", ("all",)), 13442: ("potion", (MELEE,)), 20007: ("potion", (CASTER, HEALER)),
+    20004: ("potion", (TANK, MELEE)), 9030: ("potion", ("all",)),
+    13457: ("protection", ("all",)), 13456: ("protection", ("all",)), 13458: ("protection", ("all",)),
+    13459: ("protection", ("all",)), 13461: ("protection", ("all",)), 13455: ("protection", (TANK,)),
+    13452: ("elixir", (MELEE,)), 13454: ("elixir", (CASTER,)), 9206: ("elixir", (MELEE,)),
+    13445: ("elixir", (TANK,)), 3825: ("elixir", (TANK,)), 9187: ("elixir", (MELEE,)),
+    9155: ("elixir", (CASTER,)), 21546: ("elixir", (CASTER,)),
+    20452: ("food", (MELEE,)), 13928: ("food", (MELEE,)), 13931: ("food", (CASTER, HEALER)),
+    18254: ("food", (CASTER,)), 21023: ("food", (TANK, "all")), 13935: ("food", (TANK,)),
+    18262: ("weapon", (MELEE, TANK)), 12404: ("weapon", (MELEE, TANK)), 20749: ("weapon", (CASTER,)),
+    20748: ("weapon", (HEALER,)), 18641: ("explosive", ("all",)), 10646: ("explosive", ("all",)),
+    8956: ("explosive", ("all",)),
+}
+CONSUMABLE_IDS = list(RAID_CONSUMABLES)
+LEVELING_PROFESSIONS = ("Alchemy", "Cooking", "First Aid")
+CONSUMABLE_TYPES = ("flask", "potion", "protection", "elixir", "food", "bandage", "weapon", "explosive", "other")
+
+
+def consumable_type(recipe: dict) -> str | None:
+    """Type of a leveling consumable from its recipe, or None if it isn't one."""
+    name, prof = recipe["name"], recipe["profession"]
+    if prof == "Cooking":
+        return "food"
+    if prof == "First Aid":
+        return "bandage" if "Bandage" in name else "other"
+    if prof != "Alchemy" or name.startswith("Transmute") or "Stone" in name:
+        return None
+    for word, kind in (("Flask", "flask"), ("Protection", "protection"), ("Potion", "potion"),
+                       ("Elixir", "elixir"), ("Oil", "weapon")):
+        if word in name:
+            return kind
+    return "other"
+
+
+def estimated_level(skill: int) -> int:
+    """Rough required level from recipe skill (skill 300 ~ level 55-60), for
+    items no scan has reported a level for yet."""
+    return max(1, min(60, round((skill - 25) / 5)))
+
+
+def consumables(session: Session, realm_id: int, faction: str, flavor: str, crafts: int = 1,
+                scope: str = "raid", role: str = "", kind: str = "", max_level: int | None = None) -> list[dict]:
+    """Consumables priced craft vs. buy, tagged with type/roles/level and filtered.
+
+    scope: raid (endgame raid consumes), leveling (every potion, elixir, food and
+    bandage), or all."""
+    cat = catalog(session, flavor)
+    picked = []
+    for item_id, r in cat.by_output.items():
+        if item_id in RAID_CONSUMABLES:
+            t, roles = RAID_CONSUMABLES[item_id]
+            if scope not in ("raid", "all"):
+                continue
+            picked.append((r, t, roles, True))
+        elif scope in ("leveling", "all") and r["profession"] in LEVELING_PROFESSIONS:
+            t = consumable_type(r)
+            if t:
+                picked.append((r, t, ("all",), False))
+    levels = dict(session.execute(select(DimItem.item_id, DimItem.required_level).where(
+        DimItem.item_id.in_([r["output_item_id"] for r, *_ in picked]),
+        DimItem.required_level.is_not(None))).all()) if picked else {}
+    keep = []
+    for r, t, roles, raid in picked:
+        lvl = levels.get(r["output_item_id"])
+        est = lvl is None
+        lvl = estimated_level(r["skill"]) if est else lvl
+        if role and role not in roles and "all" not in roles:
+            continue
+        if kind and t != kind:
+            continue
+        if max_level is not None and lvl > max_level:
+            continue
+        keep.append((r, {"type": t, "roles": list(roles), "raid": raid,
+                         "required_level": lvl, "level_estimated": est}))
+    priced = price_recipes(session, realm_id, faction, [r for r, _ in keep], crafts, cat)
+    out = [{**p, **tags} for p, (_, tags) in zip(priced, keep)]
+    order = {t: i for i, t in enumerate(CONSUMABLE_TYPES)}
+    return sorted(out, key=lambda x: (not x["raid"], order.get(x["type"], 99), -x["required_level"]))
 
 
 def _load_table(path: Path, loader: str) -> tuple[int, dict]:

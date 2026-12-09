@@ -38,13 +38,17 @@ def _realm_json(r: DimRealm) -> dict:
 def get_consumables(
     faction: str = "Horde",
     crafts: int = Query(1, ge=1, le=1000),
+    scope: str = Query("raid", pattern="^(raid|leveling|all)$"),
+    role: str = Query("", pattern="^(|tank|melee|caster|healer)$"),
+    type: str = "",
+    max_level: int | None = Query(None, ge=1, le=60),
     realm: DimRealm = Depends(get_realm),
     db: Session = Depends(get_db),
 ):
-    """Raid consumables: craft cost from cheapest reagent sources vs. selling price."""
-    cat = crafting.catalog(db, realm.flavor)
-    rs = [cat.by_output[i] for i in crafting.CONSUMABLE_IDS if i in cat.by_output]
-    return crafting.price_recipes(db, realm.realm_id, faction, rs, crafts, cat)
+    """Consumables: craft cost from cheapest reagent sources vs. selling price,
+    tagged with type, roles and required level. scope raid | leveling | all."""
+    return crafting.consumables(db, realm.realm_id, faction, realm.flavor, crafts,
+                                scope=scope, role=role, kind=type, max_level=max_level)
 
 
 @router.get("/professions")

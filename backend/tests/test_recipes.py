@@ -126,3 +126,25 @@ def test_connected_realms_share_one_market(session):
     market = find_realm(session, "US", "mankrik").realm_id
     assert rows.pop("Mankrik") is None and set(rows.values()) == {market}
     assert {"Pagle", "Westfall"} <= rows.keys()
+
+
+def test_consumables_scope_role_and_level(session):
+    from ahoracle import crafting
+    from ahoracle.models import DimItem
+    from ahoracle.realms import get_or_create_realm
+    realm = get_or_create_realm(session, "US", "Testrealm", "era")
+    session.add(DimItem(item_id=13446, item_name="Major Healing Potion", required_level=45))
+    session.flush()
+    raid = crafting.consumables(session, realm.realm_id, "Horde", "era")
+    assert {r["output_item_id"] for r in raid} == set(crafting.RAID_CONSUMABLES) & {
+        r["output_item_id"] for r in crafting.recipes().values()}
+    mhp = next(r for r in raid if r["output_item_id"] == 13446)
+    assert (mhp["type"], mhp["required_level"], mhp["level_estimated"]) == ("potion", 45, False)
+    casters = crafting.consumables(session, realm.realm_id, "Horde", "era", role="caster")
+    ids = {r["output_item_id"] for r in casters}
+    assert 13454 in ids and 13452 not in ids and 13446 in ids      # GAE yes, Mongoose no, "all" yes
+    low = crafting.consumables(session, realm.realm_id, "Horde", "era", scope="leveling", max_level=20)
+    assert low and all(r["required_level"] <= 20 and not r["raid"] for r in low)
+    assert {r["type"] for r in low} >= {"potion", "food", "bandage"}
+    assert not any(r["name"].startswith("Transmute") for r in
+                   crafting.consumables(session, realm.realm_id, "Horde", "era", scope="all"))

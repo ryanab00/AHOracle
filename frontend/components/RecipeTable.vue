@@ -6,21 +6,23 @@ import { money } from '~/utils/format'
 const props = defineProps({
   rows: { type: Array, default: () => [] },
   showProfession: { type: Boolean, default: false },
+  // Consumables: show required level (from scans, or "~" estimated) instead of recipe skill.
+  showLevel: { type: Boolean, default: false },
 })
 
 const sortKey = ref('profit')
 const sortDir = ref(-1)
 const open = ref(new Set())
 
-const COLUMNS = [
+const COLUMNS = computed(() => [
   { key: 'output_name', label: 'Item' },
-  { key: 'skill', label: 'Skill', num: true },
+  props.showLevel ? { key: 'required_level', label: 'Lvl', num: true } : { key: 'skill', label: 'Skill', num: true },
   { key: 'unit_cost', label: 'Craft / unit', num: true },
   { key: 'sell_price', label: 'Sells for', num: true },
   { key: 'profit', label: 'Profit', num: true },
   { key: 'roi', label: 'ROI', num: true },
   { key: 'max_crafts', label: 'Max crafts', num: true },
-]
+])
 
 const sorted = computed(() => {
   const k = sortKey.value, d = sortDir.value
@@ -74,7 +76,10 @@ const SOURCE_STYLE = {
               <span v-if="r.missing.length" class="ml-2 text-xs" style="color: var(--down)" :title="`No price for: ${r.missing.join(', ')}`">⚠ unpriced reagent</span>
               <span v-else-if="r.estimated.length" class="ml-2 text-xs" style="color: var(--accent)" :title="`Short supply, estimated: ${r.estimated.join(', ')}`">≈ estimate</span>
             </td>
-            <td class="r num">{{ r.skill || '—' }}</td>
+            <td v-if="showLevel" class="r num" :title="r.level_estimated ? 'Estimated from the recipe's skill; scans with addon 1.7+ record the real level' : ''">
+              {{ r.level_estimated ? '~' : '' }}{{ r.required_level }}
+            </td>
+            <td v-else class="r num">{{ r.skill || '—' }}</td>
             <td class="r num">{{ r.unit_cost != null ? money(r.unit_cost) : (r.partial_cost ? `≥ ${money(r.partial_cost / r.units)}` : '—') }}</td>
             <td class="r num" :title="r.sell_listed ? 'Lowest current listing' : 'Recent price (not listed now)'">
               {{ money(r.sell_price) }}<span v-if="r.sell_price && !r.sell_listed" style="color: var(--ink-2)">*</span>
