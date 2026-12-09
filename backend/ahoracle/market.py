@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import statistics
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .baskets import INDEX_FILL_DAYS, INDEX_MIN_COVERAGE, INDICES
-from .models import DimItem, LiveAuctionBook, MarketDaily, ScanLog
+from .models import FACTIONS, DimItem, LiveAuctionBook, MarketDaily, ScanLog
 
 DAY = 86400
 MOVER_FRESH_DAYS = 4     # an item's latest price must be this recent to count as a mover
@@ -273,3 +274,58 @@ def overview(session: Session, realm_id: int) -> dict:
                   "last_scan": int(scans.get(f) or 0),
                   "newest_day": newest_day(session, realm_id, f)}
     return out
+
+
+# ─── Data health ─────────────────────────────────────────────────────────
+
+FRESH_HOURS = 26     # one scan a day, with slack
+STALE_HOURS = 72
+
+
+def health(session: Session, realm_id: int, now: int | None = None, days: int = 30) -> dict:
+    """How fresh and complete each faction's data is, and what to scan next."""
+    now = int(now or time.time())
+    since = (now // DAY - days + 1) * DAY
+    book = overview(session, realm_id)
+    scans = session.execute(
+        select(ScanLog.faction, ScanLog.scan_timestamp, ScanLog.contributor_id, ScanLog.addon_version)
+        .where(ScanLog.realm_id == realm_id, ScanLog.scan_timestamp >= since)).all()
+    points = session.execute(
+        select(MarketDaily.faction, MarketDaily.day).distinct()
+        .where(MarketDaily.realm_id == realm_id, MarketDaily.day >= since, MarketDaily.source != "scan")).all()
+    info = dict(session.execute(
+        select(LiveAuctionBook.faction, func.count(func.distinct(LiveAuctionBook.item_id)))
+        .join(DimItem, DimItem.item_id == LiveAuctionBook.item_id)
+        .where(LiveAuctionBook.realm_id == realm_id, DimItem.item_class.is_not(None))
+        .group_by(LiveAuctionBook.faction)).all())
+
+    factions, suggestions = [], []
+    for f in FACTIONS:
+        b = book.get(f, {})
+        last = b.get("last_scan") or 0
+        age = (now - last) / 3600 if last else None
+        status = ("none" if age is None else "fresh" if age <= FRESH_HOURS
+                  else "stale" if age <= STALE_HOURS else "old")
+        mine = [s for s in scans if s.faction == f]
+        items = b.get("items", 0)
+        factions.append({
+            "faction": f, "status": status, "last_scan": last or None,
+            "age_hours": round(age, 1) if age is not None else None,
+            "listings": b.get("listings", 0), "items": items,
+            "scans": len(mine), "contributors": len({s.contributor_id for s in mine if s.contributor_id}),
+            "scan_days": sorted({s.scan_timestamp // DAY * DAY for s in mine}),
+            "price_point_days": sorted({d for pf, d in points if pf == f}),
+            "items_with_info": info.get(f, 0),
+        })
+        # Neutral is optional: only nag about it once someone has scanned it.
+        if status != "fresh" and (f != "Neutral" or last):
+            what = "has never been scanned" if status == "none" else f"was last scanned {round(age / 24, 1)} days ago"
+            suggestions.append({"faction": f, "priority": 1 if status in ("none", "old") else 2,
+                                "text": f"The {f} AH {what}. A full scan there refreshes every price."})
+        if items and info.get(f, 0) < items * 0.5:
+            suggestions.append({"faction": f, "priority": 3,
+                                "text": f"Most {f} items have no category yet. Scanning with addon 1.7 or newer "
+                                        "fills in categories, quality and level for the AH filters."})
+    versions = sorted({s.addon_version for s in scans if s.addon_version})
+    return {"as_of": now, "window_days": days, "since": since, "factions": factions,
+            "addon_versions": versions, "suggestions": sorted(suggestions, key=lambda s: s["priority"])}

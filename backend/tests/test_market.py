@@ -90,3 +90,23 @@ def test_overview_counts_live_book(session):
     realm_id = session.scalar(select(DimRealm.realm_id))
     h = market.overview(session, realm_id)["Horde"]
     assert (h["listings"], h["units"], h["market_cap"], h["sellers"]) == (2, 15, 2000, 2)
+
+
+def test_health_reports_freshness_and_suggestions(session):
+    from conftest import make_scan
+    realm = _realm(session)
+    now = D0 + 40 * DAY
+    for d in (30, 35, 39):
+        pipeline.ingest_scan(session, make_scan(D0 + d * DAY + 3600, [(2589, "A", 20, 50, 4)],
+                                                realm="Testrealm"), now=now)
+    pipeline.ingest_scan(session, make_scan(D0 + 20 * DAY, [(2589, "A", 20, 50, 4)], realm="Testrealm",
+                                            faction="Alliance"), now=now)
+    session.commit()
+    h = market.health(session, realm.realm_id, now=now)
+    by = {f["faction"]: f for f in h["factions"]}
+    assert by["Horde"]["status"] == "fresh" and by["Horde"]["scans"] == 3 and len(by["Horde"]["scan_days"]) == 3
+    assert by["Alliance"]["status"] == "old" and by["Neutral"]["status"] == "none"
+    texts = " ".join(s["text"] for s in h["suggestions"])
+    assert "Alliance AH was last scanned 20.0 days ago" in texts
+    assert all(s["faction"] != "Neutral" for s in h["suggestions"])   # never scanned: optional
+    assert h["suggestions"][0]["faction"] == "Alliance"

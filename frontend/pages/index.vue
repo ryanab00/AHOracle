@@ -16,6 +16,7 @@ const indices = ref([])
 const movers = ref({ gainers: [], losers: [] })
 const quotes = ref([])
 const loading = ref(true)
+const nextScan = ref(null)   // the most urgent scan suggestion, if any
 
 async function get(path, params) {
   const res = await fetch(apiUrl(path, params))
@@ -46,6 +47,8 @@ async function load() {
     loading.value = false
   }
   loadQuotes()
+  get('/v1/market/health').then((h) => { nextScan.value = h.suggestions.find((s) => s.priority < 3) || null })
+    .catch(() => { nextScan.value = null })
 }
 
 async function loadQuotes() {
@@ -66,6 +69,11 @@ watch(() => watchlist.items.join(','), loadQuotes)
 
 <template>
   <main class="mx-auto max-w-7xl px-4 py-5 space-y-4">
+    <NuxtLink v-if="nextScan" to="/health" class="panel block px-3 py-2 text-sm hover:brightness-125"
+              :style="{ borderColor: nextScan.priority === 1 ? 'var(--down)' : 'var(--accent)' }">
+      <span :style="{ color: nextScan.priority === 1 ? 'var(--down)' : 'var(--accent)' }">●</span>
+      {{ nextScan.text }} <span class="text-xs" style="color: var(--ink-2)">Data health →</span>
+    </NuxtLink>
     <div class="flex flex-wrap items-baseline justify-between gap-2">
       <h2 class="text-lg font-semibold">
         {{ overview?.realm?.name || '…' }} · {{ faction.current }} market

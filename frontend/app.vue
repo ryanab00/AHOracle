@@ -26,6 +26,7 @@ const links = [
   { to: '/consumables', code: 'CON', label: 'Consumables' },
   { to: '/professions', code: 'PROF', label: 'Professions' },
   { to: '/arbitrage', code: 'ARB', label: 'Arbitrage' },
+  { to: '/health', code: 'DATA', label: 'Data health' },
   { to: '/upload', code: 'UP', label: 'Upload' },
 ]
 

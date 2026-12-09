@@ -367,6 +367,12 @@ def market_overview(realm: DimRealm = Depends(get_realm), db: Session = Depends(
     return {"realm": _realm_json(realm), "factions": market.overview(db, realm.realm_id)}
 
 
+@router.get("/v1/market/health")
+def market_health(realm: DimRealm = Depends(get_realm), db: Session = Depends(get_db)):
+    """Data freshness per faction over the last 30 days, and what to scan next."""
+    return {"realm": _realm_json(realm), **market.health(db, realm.realm_id)}
+
+
 @router.get("/v1/market/movers")
 def market_movers(faction: str = "Horde", window: int = 30, limit: int = 10,
                   realm: DimRealm = Depends(get_realm), db: Session = Depends(get_db)):
