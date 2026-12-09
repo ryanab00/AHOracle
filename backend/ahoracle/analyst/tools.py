@@ -244,11 +244,12 @@ def build_tools(ctx: ToolContext) -> list:
         """An economy index: a fixed basket of items priced daily and
         chain-linked from 100. Returns the level, 7/30-day change, today's
         basket cost and the cost of each basket item. Keys: raid (one raider's
-        consumables for a night), herbs, metals, cloth, enchanting. Call this for
-        the cost of raiding, or how a whole market segment is doing.
+        consumables for a night), herbs, metals, cloth, enchanting, dmf
+        (Darkmoon Faire ticket turn-ins). Call this for the cost of raiding, or
+        how a whole market segment is doing.
 
         Args:
-            key: One of raid, herbs, metals, cloth, enchanting.
+            key: One of raid, herbs, metals, cloth, enchanting, dmf.
             faction: Alliance, Horde or Neutral AH. Empty means the user's faction.
         """
         def run():
@@ -310,6 +311,44 @@ def build_tools(ctx: ToolContext) -> list:
         return traced("get_craft_cost", {"item_id": item_id, "quantity": quantity, "faction": faction}, run)
 
     @beta_tool
+    def get_darkmoon_faire(faction: str = "", item_ids: list[int] | None = None) -> str:
+        """Darkmoon Faire timing and its price effect on this realm. Returns
+        whether the Faire is open or setting up now, where (Elwynn Forest or
+        Mulgore) and when the next one opens, and per item: the typical ask in
+        Faire weeks vs. the two weeks either side (median over past Faires),
+        the premium %, the change in daily sales, and how many Faires that is
+        based on. Call this for DMF timing, "buy before / sell during the
+        Faire" questions, or turn-in item prices. Few cycles means weak evidence.
+
+        Args:
+            faction: Alliance, Horde or Neutral AH. Empty means the user's faction.
+            item_ids: Optional item IDs to check (max 25). Empty returns the
+                ticket turn-ins plus the items with the biggest Faire premium.
+        """
+        def run():
+            from .. import dmf
+            f = _faction(faction or ctx.default_faction)
+            ids = _ids(item_ids) if item_ids else None
+            r = dmf.effect(s, realm_id, f, days=365, item_ids=ids, limit=10)
+            st = r["status"]
+
+            def week(w):
+                return w and {"location": w["location"], "setup": date(w["setup"]),
+                              "opens": date(w["opens"]), "closes": date(w["closes"] - DAY)}
+
+            def row(x):
+                return {"item_id": x["item_id"], "item": x["item_name"], "faires": x["cycles"],
+                        "faire_ask_gold": gold(x["faire_ask"]), "normal_ask_gold": gold(x["base_ask"]),
+                        "premium_pct": x["premium_pct"], "sales_change_pct": x["sales_change_pct"]}
+            return {"faction": f, "now": st["phase"], "current": week(st["current"]), "next": week(st["next"]),
+                    "faires_in_history": len(r["faires"]),
+                    "items": [row(x) for x in (r["items"] if ids else r["turn_ins"] + [
+                        x for x in r["items"] if not x["turn_in"]])],
+                    "note": "Schedule: sets up the first Friday of the month, open the following Mon-Sun, "
+                            "alternating Mulgore (even months) and Elwynn Forest (odd months)."}
+        return traced("get_darkmoon_faire", {"faction": faction, "item_ids": item_ids}, run)
+
+    @beta_tool
     def get_market_overview() -> str:
         """Size and freshness of each faction's AH on this realm: listings,
         units, distinct items, total buyout value, last full scan and newest
@@ -324,4 +363,4 @@ def build_tools(ctx: ToolContext) -> list:
         return traced("get_market_overview", {}, run)
 
     return [search_items, get_quotes, get_price_history, get_buy_cost, compare_factions,
-            get_movers, get_index, get_craft_cost, get_market_overview]
+            get_movers, get_index, get_craft_cost, get_darkmoon_faire, get_market_overview]

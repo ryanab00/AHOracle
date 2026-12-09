@@ -1,3 +1,4 @@
+import pytest
 from sqlalchemy import select
 
 from ahoracle import pipeline
@@ -7,6 +8,13 @@ from conftest import make_scan
 
 DAY = 86400
 T0 = 1_795_000_000 - (1_795_000_000 % DAY) + 3600  # 01:00 UTC on some day
+
+
+@pytest.fixture(autouse=True)
+def _clock(monkeypatch):
+    """Pin "now" near T0: ingest prunes raw events older than 14 days, so with
+    the real clock these tests broke once T0 aged past the retention window."""
+    monkeypatch.setattr(pipeline.time, "time", lambda: T0 + 2 * 3600)
 
 
 # ─── Pricing ─────────────────────────────────────────────────────────────

@@ -74,6 +74,27 @@ INDICES: dict[str, dict] = {
             11178: ("Large Radiant Shard", 5),
         },
     },
+    "dmf": {
+        "label": "Darkmoon Faire Turn-ins",
+        "description": "One of each ticket turn-in: drops and crafted items that sell to Faire-goers.",
+        "items": {
+            5134: ("Small Furry Paw", 1),
+            11407: ("Torn Bear Pelt", 1),
+            4582: ("Soft Bushy Tail", 1),
+            5117: ("Vibrant Plume", 1),
+            11404: ("Evil Bat Eye", 1),
+            19933: ("Glowing Scorpid Blood", 1),
+            4363: ("Copper Modulator", 1),
+            4375: ("Whirring Bronze Gizmo", 1),
+            9313: ("Green Firework", 1),
+            11590: ("Mechanical Repair Kit", 1),
+            15994: ("Thorium Widget", 1),
+            2309: ("Embossed Leather Boots", 1),
+            2314: ("Toughened Leather Armor", 1),
+            8185: ("Turtle Scale Leggings", 1),
+            15564: ("Rugged Armor Kit", 1),
+        },
+    },
 }
 
 INDEX_FILL_DAYS = 7      # carry a price forward this many days when unseen

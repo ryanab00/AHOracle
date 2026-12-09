@@ -849,23 +849,32 @@ local function CreateMinimapButton()
     if minimapBtn then return minimapBtn end
 
     local btn = CreateFrame("Button", "AHOracleMinimapButton", Minimap)
-    btn:SetSize(32, 32)
+    btn:SetSize(31, 31)
     btn:SetFrameStrata("MEDIUM")
     btn:SetFrameLevel(8)
     btn:RegisterForClicks("LeftButtonUp")
     btn:RegisterForDrag("LeftButton")
     btn:SetMovable(true)
     btn:SetClampedToScreen(true)
+    btn:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+
+    -- The ring sits in the top-left of its 64x64 texture, so it is anchored
+    -- TOPLEFT (as LibDBIcon does), not CENTER; centering it drew the ring
+    -- down and to the right of the icon.
+    local border = btn:CreateTexture(nil, "OVERLAY")
+    border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+    border:SetSize(53, 53)
+    border:SetPoint("TOPLEFT")
 
     local bg = btn:CreateTexture(nil, "BACKGROUND")
-    bg:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
-    bg:SetSize(52, 52)
-    bg:SetPoint("CENTER", btn, "CENTER", 0, 0)
+    bg:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+    bg:SetSize(20, 20)
+    bg:SetPoint("TOPLEFT", 7, -5)
 
     local icon = btn:CreateTexture(nil, "ARTWORK")
     icon:SetTexture("Interface\\Icons\\INV_Misc_Coin_02")
-    icon:SetSize(20, 20)
-    icon:SetPoint("CENTER")
+    icon:SetSize(17, 17)
+    icon:SetPoint("TOPLEFT", 7, -6)
     icon:SetTexCoord(0.05, 0.95, 0.05, 0.95)
     btn.icon = icon
 

@@ -18,7 +18,7 @@ from ahoracle.models import (
     ScanLog,
 )
 from ahoracle.api.deps import get_db, get_realm
-from ahoracle import crafting, market
+from ahoracle import crafting, dmf, market
 from ahoracle.export import realm_export
 from ahoracle.realms import find_realm
 
@@ -345,3 +345,10 @@ def market_custom_index(items: str, faction: str = "Horde", days: int = 90, labe
     return market.basket_index(db, realm.realm_id, faction, {i: (names[i], q) for i, q in basket.items()},
                                max(7, min(days, 365)), key="custom", label=label[:60])
 
+
+@router.get("/v1/market/dmf")
+def market_dmf(faction: str = "Horde", days: int = 180, limit: int = 25,
+               realm: DimRealm = Depends(get_realm), db: Session = Depends(get_db)):
+    """Darkmoon Faire: where it is, when the next one opens, and how each item's
+    price and sales move in Faire weeks vs. the weeks around them."""
+    return dmf.effect(db, realm.realm_id, faction, max(35, min(days, 730)), limit=max(1, min(limit, 100)))
