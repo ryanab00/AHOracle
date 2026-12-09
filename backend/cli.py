@@ -9,7 +9,6 @@ Commands:
     contributors List contributors (signed-in accounts, CLI keys, anonymous)
     ban          Block a contributor's uploads and revoke their keys (--undo to lift)
     realm        Show or correct a realm's flavor
-    forever      WoW Forever houses (served live, not stored); --names fills item names
 
 Examples:
     python cli.py ingest --sv-file path/to/AHOracle.lua
@@ -19,8 +18,6 @@ Examples:
     python cli.py --db "$AHORACLE_DB_URL" contributors
     python cli.py --db "$AHORACLE_DB_URL" ban 42
     python cli.py realm doomhowl --flavor hardcore
-    python cli.py forever --region us                             # needs BLIZZARD_CLIENT_ID/SECRET
-    python cli.py --db "$AHORACLE_DB_URL" forever --names 500
 """
 from __future__ import annotations
 
@@ -164,60 +161,6 @@ def cmd_realm(args) -> int:
     return 0
 
 
-def cmd_forever(args) -> int:
-    """WoW Forever is served live from the Blizzard API (ahoracle/live.py), so
-    nothing here stores market data: --list shows the houses, --names looks up
-    names for items on the Forever AH that dim_items doesn't know yet."""
-    from ahoracle import blizzard, live
-
-    creds = blizzard.credentials()
-    if creds is None:
-        print("error: set BLIZZARD_CLIENT_ID and BLIZZARD_CLIENT_SECRET "
-              "(a Battle.net developer app, https://develop.battle.net)", file=sys.stderr)
-        return 1
-    by_house = {hid: (rs, f) for rs, fs in live.HOUSES.items() for f, hid in fs.items()}
-    for region in args.region or ["us"]:
-        client = blizzard.Client(region, *creds)
-        try:
-            if not args.names:
-                print(f"{region.upper()} rulesets: " + ", ".join(f"{i} {n!r}" for i, n in client.rulesets()))
-            items: set[int] = set()
-            for rs in live.OPEN_RULESETS if args.names else ():
-                for f, hid in live.HOUSES[rs].items():
-                    snap = client.snapshot(blizzard.House(region.upper(), hid, "", f"/data/wow/ruleset/{live.RULESET_IDS[rs]}/auctions/{hid}"))
-                    items |= {int(a["item"]["id"]) for a in (snap[1] if snap else []) if a.get("item")}
-            if not args.names:
-                for h in client.houses():
-                    rs, f = by_house.get(h.id, ("?", "?"))
-                    print(f"{h.region} {h.id:>4}  {h.name:<28} -> Forever {rs} / {f}")
-                continue
-            with Session(_engine(args)) as s:
-                fill_item_names(s, client, items, args.names)
-        except blizzard.BlizzardError as e:
-            print(f"error ({region}): {e}", file=sys.stderr)
-            return 1
-    return 0
-
-
-def fill_item_names(s: Session, client, item_ids: set[int], limit: int) -> None:
-    """Name items dim_items doesn't know: from the bundled items.json first,
-    then the Blizzard item API (up to `limit` calls)."""
-    from ahoracle.market import _FALLBACK
-    known = set(s.scalars(select(DimItem.item_id).where(DimItem.item_name.is_not(None))))
-    missing = sorted(item_ids - known)
-    looked_up = found = 0
-    for item_id in missing:
-        name = _FALLBACK.get(item_id)
-        if name is None and looked_up < limit:
-            looked_up += 1
-            name = client.item_name(item_id)
-            found += bool(name)
-        if name:
-            s.merge(DimItem(item_id=item_id, item_name=name))
-    s.commit()
-    print(f"item names: {len(missing)} unnamed, {found} of {looked_up} found via the API")
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description="AHOracle CLI")
     ap.add_argument("--db", help="SQLAlchemy URL (default: local backend/ahoracle.db)")
@@ -250,12 +193,6 @@ def main() -> int:
     p.add_argument("--region")
     p.add_argument("--flavor", choices=sorted(FLAVORS))
     p.set_defaults(fn=cmd_realm)
-
-    p = sub.add_parser("forever", help="WoW Forever (live from the Blizzard API): list houses, fill item names")
-    p.add_argument("--region", action="append", choices=["us", "eu"], help="Repeatable; default us")
-    p.add_argument("--names", type=int, default=0, metavar="N",
-                   help="Look up names for up to N unknown Forever items (stored in dim_items)")
-    p.set_defaults(fn=cmd_forever)
 
     args = ap.parse_args()
     return args.fn(args)

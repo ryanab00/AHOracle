@@ -39,18 +39,12 @@ const realmGroups = computed(() => {
 // Now holds an object like { Horde: 16999999, Alliance: 16999998 }
 const scanTimes = ref({ Horde: 0, Alliance: 0, Neutral: 0 })
 
-// Neutral (Forever's Blackwater AH, or Classic's goblin AH) joins the cycle
-// only on realms that have data for it.
-const factionCycle = computed(() => (scanTimes.value.Neutral ? ['Horde', 'Alliance', 'Neutral'] : ['Horde', 'Alliance']))
 const toggleFaction = () => {
-  const order = factionCycle.value
-  factionStore.setFaction(order[(order.indexOf(factionStore.current) + 1) % order.length])
+  factionStore.setFaction(factionStore.current === 'Horde' ? 'Alliance' : 'Horde')
 }
-const isForever = computed(() => realmStore.realms.find((r) => `${r.region}-${r.slug}` === realmStore.key)?.flavor === 'forever')
-const factionLabel = computed(() => (factionStore.current === 'Neutral' ? (isForever.value ? 'Blackwater' : 'Neutral') : factionStore.current))
 
-const factionClass = computed(() =>
-  ({ Horde: 'faction-horde', Alliance: 'faction-alliance' })[factionStore.current] || 'faction-neutral'
+const factionClass = computed(() => 
+  factionStore.current === 'Horde' ? 'faction-horde' : 'faction-alliance'
 )
 
 async function loadScanTimes() {
@@ -69,8 +63,6 @@ onMounted(async () => {
 })
 
 watch(() => realmStore.key, loadScanTimes)
-// Leaving a realm with a neutral AH for one without: fall back to Horde.
-watch(scanTimes, (t) => { if (factionStore.current === 'Neutral' && !t.Neutral) factionStore.setFaction('Horde') })
 </script>
 
 <template>
@@ -96,12 +88,11 @@ watch(scanTimes, (t) => { if (factionStore.current === 'Neutral' && !t.Neutral) 
           <div class="num hidden text-right text-[11px] leading-tight sm:block" style="color: var(--ink-2)" title="Last full scan per faction">
             <div>H {{ toolStore.formatTimeAgo(scanTimes.Horde) }}</div>
             <div>A {{ toolStore.formatTimeAgo(scanTimes.Alliance) }}</div>
-            <div v-if="scanTimes.Neutral">N {{ toolStore.formatTimeAgo(scanTimes.Neutral) }}</div>
           </div>
 
           <button @click="toggleFaction" class="rounded border px-3 py-1 text-xs font-bold" :class="factionClass"
                   :aria-label="`Faction: ${factionStore.current}. Click to switch.`">
-            {{ factionLabel }}
+            {{ factionStore.current }}
           </button>
         </div>
       </div>
@@ -115,12 +106,6 @@ watch(scanTimes, (t) => { if (factionStore.current === 'Neutral' && !t.Neutral) 
         </NuxtLink>
       </nav>
     </header>
-
-    <div v-if="isForever" class="mx-auto max-w-7xl px-4 pt-2 text-[11px]" style="color: var(--ink-2)">
-      <span class="num" style="color: var(--accent)">LIVE</span>
-      WoW Forever prices come straight from Blizzard's auction house API (refreshed about hourly) and
-      aren't stored, so there's no long-term price history; no scanning or uploads needed.
-    </div>
 
     <!-- Keyed on realm so every page reloads its data when the realm changes. -->
     <NuxtPage v-if="realmStore.loaded" :key="realmStore.key" />

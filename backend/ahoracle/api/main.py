@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from .deps import init_db
@@ -32,17 +32,6 @@ app.add_middleware(
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
 )
-
-@app.middleware("http")
-async def cache_live_markets(request: Request, call_next):
-    """Live Forever responses change at most once per Blizzard snapshot: let
-    the CDN serve repeats instead of every visitor waking a function."""
-    response = await call_next(request)
-    if (request.method == "GET" and response.status_code == 200
-            and getattr(request.state, "live", False) and "cache-control" not in response.headers):
-        response.headers["Cache-Control"] = "public, max-age=60, s-maxage=300, stale-while-revalidate=900"
-    return response
-
 
 app.include_router(router)
 app.include_router(ingest_router)

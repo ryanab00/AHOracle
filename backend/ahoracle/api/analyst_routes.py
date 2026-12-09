@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from ..analyst import ask
 from ..models import DimRealm
-from .deps import get_market_db, get_realm
+from .deps import get_db, get_realm
 
 router = APIRouter(prefix="/v1", tags=["analyst"])
 
@@ -82,7 +82,7 @@ def get_client() -> anthropic.Anthropic:
 
 @router.post("/analyst")
 def analyst(body: AskIn, request: Request, realm: DimRealm = Depends(get_realm),
-            db: Session = Depends(get_market_db), client: anthropic.Anthropic = Depends(get_client)):
+            db: Session = Depends(get_db), client: anthropic.Anthropic = Depends(get_client)):
     if os.getenv("AHORACLE_ANALYST", "on").lower() == "off":
         raise HTTPException(503, "The analyst is turned off on this server.")
     blocked = limiter.check(request.client.host if request.client else "unknown")

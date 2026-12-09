@@ -17,8 +17,8 @@ from ahoracle.models import (
     MarketDaily,
     ScanLog,
 )
-from ahoracle.api.deps import get_market_db, get_realm
-from ahoracle import blizzard, crafting, live, market
+from ahoracle.api.deps import get_db, get_realm
+from ahoracle import crafting, market
 from ahoracle.export import realm_export
 from ahoracle.realms import find_realm
 
@@ -39,7 +39,7 @@ def get_consumables(
     faction: str = "Horde",
     crafts: int = Query(1, ge=1, le=1000),
     realm: DimRealm = Depends(get_realm),
-    db: Session = Depends(get_market_db),
+    db: Session = Depends(get_db),
 ):
     """Raid consumables: craft cost from cheapest reagent sources vs. selling price."""
     cat = crafting.catalog(db, realm.flavor)
@@ -53,7 +53,7 @@ def get_professions(
     profession: str = "Alchemy",
     crafts: int = Query(1, ge=1, le=1000),
     realm: DimRealm = Depends(get_realm),
-    db: Session = Depends(get_market_db),
+    db: Session = Depends(get_db),
 ):
     """Every recipe of one profession that makes an item, priced for this realm/faction."""
     cat = crafting.catalog(db, realm.flavor)
@@ -72,7 +72,7 @@ def get_arbitrage(
     min_listings: int = Query(2, ge=1, le=50),
     limit: int = Query(100, ge=1, le=500),
     realm: DimRealm = Depends(get_realm),
-    db: Session = Depends(get_market_db),
+    db: Session = Depends(get_db),
 ):
     """Buy the cheapest stacks on one faction's AH, resell under the other's lowest ask.
 
@@ -113,7 +113,7 @@ def get_arbitrage(
 # Routes
 # ─────────────────────────────────────────────────────────────────────────────
 @router.get("/health")
-def health_check(db: Session = Depends(get_market_db)):
+def health_check(db: Session = Depends(get_db)):
     scans = db.scalar(select(func.count()).select_from(ScanLog)) or 0
     items = db.scalar(select(func.count()).select_from(DimItem)) or 0
     live = db.scalar(select(func.count()).select_from(LiveAuctionBook)) or 0
@@ -128,7 +128,7 @@ def health_check(db: Session = Depends(get_market_db)):
 
 
 @router.get("/realms")
-def list_realms(db: Session = Depends(get_market_db)):
+def list_realms(db: Session = Depends(get_db)):
     """Every realm with data, with last scan time per faction (data freshness)."""
     last: dict[int, dict] = defaultdict(dict)
     for realm_id, faction, ts, n in db.execute(
@@ -150,16 +150,11 @@ def list_realms(db: Session = Depends(get_market_db)):
                     "factions": factions,
                     "last_scan": max((f["last_scan"] for f in factions.values()), default=0)})
     out.sort(key=lambda x: x["last_scan"], reverse=True)
-    # WoW Forever markets come live from Blizzard (ahoracle/live.py), after the stored realms.
-    if blizzard.credentials():
-        seen = live.last_scans()
-        out = [r for r in out if r["flavor"] != "forever"]
-        out += [live.realm_json(m, seen.get(m, 0)) for m in live.markets()]
     return out
 
 
 @router.get("/last_scan")
-def get_last_scan(realm: DimRealm = Depends(get_realm), db: Session = Depends(get_market_db)):
+def get_last_scan(realm: DimRealm = Depends(get_realm), db: Session = Depends(get_db)):
     stmt = (
         select(ScanLog.faction, func.max(ScanLog.scan_timestamp))
         .where(ScanLog.realm_id == realm.realm_id)
@@ -179,7 +174,7 @@ def get_auctions(
     per_page: int = 200,
     q: str = "",
     realm: DimRealm = Depends(get_realm),
-    db: Session = Depends(get_market_db),
+    db: Session = Depends(get_db),
 ):
     base = select(
         LiveAuctionBook.item_id,
@@ -226,7 +221,7 @@ def get_auctions(
 def item_history(
     item_id: int,
     realm: DimRealm = Depends(get_realm),
-    db: Session = Depends(get_market_db),
+    db: Session = Depends(get_db),
 ):
     stmt = (
         select(MarketDaily)
@@ -290,7 +285,7 @@ def item_history(
 
 
 @router.get("/v1/realms/{region}/{slug}/export")
-def realm_price_export(region: str, slug: str, db: Session = Depends(get_market_db)):
+def realm_price_export(region: str, slug: str, db: Session = Depends(get_db)):
     """Compact per-realm price table, the data behind the addon's tooltips.
 
     items: {item_id: [market, min_buyout, avg7, sold14, day]} per faction;
@@ -306,30 +301,30 @@ def realm_price_export(region: str, slug: str, db: Session = Depends(get_market_
 # Terminal: market analytics (see ahoracle/market.py)
 # ─────────────────────────────────────────────────────────────────────────────
 @router.get("/v1/items/search")
-def search(q: str = "", limit: int = 8, db: Session = Depends(get_market_db)):
+def search(q: str = "", limit: int = 8, db: Session = Depends(get_db)):
     return market.search_items(db, q, max(1, min(limit, 25)))
 
 
 @router.get("/v1/market/overview")
-def market_overview(realm: DimRealm = Depends(get_realm), db: Session = Depends(get_market_db)):
+def market_overview(realm: DimRealm = Depends(get_realm), db: Session = Depends(get_db)):
     return {"realm": _realm_json(realm), "factions": market.overview(db, realm.realm_id)}
 
 
 @router.get("/v1/market/movers")
 def market_movers(faction: str = "Horde", window: int = 30, limit: int = 10,
-                  realm: DimRealm = Depends(get_realm), db: Session = Depends(get_market_db)):
+                  realm: DimRealm = Depends(get_realm), db: Session = Depends(get_db)):
     return market.movers(db, realm.realm_id, faction, max(3, min(window, 60)), max(1, min(limit, 50)))
 
 
 @router.get("/v1/market/indices")
 def market_indices(faction: str = "Horde", days: int = 90,
-                   realm: DimRealm = Depends(get_realm), db: Session = Depends(get_market_db)):
+                   realm: DimRealm = Depends(get_realm), db: Session = Depends(get_db)):
     return market.all_indices(db, realm.realm_id, faction, max(7, min(days, 365)))
 
 
 @router.get("/v1/market/quotes")
 def market_quotes(items: str = "", faction: str = "Horde",
-                  realm: DimRealm = Depends(get_realm), db: Session = Depends(get_market_db)):
+                  realm: DimRealm = Depends(get_realm), db: Session = Depends(get_db)):
     """items: comma-separated item IDs (max 100). For watchlists."""
     ids = [int(x) for x in items.split(",") if x.strip().isdigit()][:100]
     return market.quotes(db, realm.realm_id, faction, ids)
@@ -337,7 +332,7 @@ def market_quotes(items: str = "", faction: str = "Horde",
 
 @router.get("/v1/market/index")
 def market_custom_index(items: str, faction: str = "Horde", days: int = 90, label: str = "Custom index",
-                        realm: DimRealm = Depends(get_realm), db: Session = Depends(get_market_db)):
+                        realm: DimRealm = Depends(get_realm), db: Session = Depends(get_db)):
     """A user-defined basket index. items: "itemID:qty,itemID:qty" (max 40 items)."""
     basket = {}
     for part in items.split(","):

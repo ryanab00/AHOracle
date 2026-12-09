@@ -30,11 +30,6 @@ FLAVORS = {"era", "hardcore", "sod", "anniversary", "forever", "tbc", "unknown"}
 FOREVER_INTERFACE = range(16000, 20000)
 
 
-# Forever has no realms: one megaserver per region and ruleset, served live
-# from the Blizzard API as "Forever <ruleset>" (see live.py).
-FOREVER_MARKET = "Forever"
-
-
 def slugify(name: str) -> str:
     """'Doomhowl' -> 'doomhowl', "Mirage Raceway" -> 'mirage-raceway'."""
     s = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")

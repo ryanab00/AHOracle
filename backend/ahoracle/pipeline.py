@@ -413,14 +413,11 @@ def ingest_scan(session: Session, scan: dict, contributor_id: int | None = None,
     faction = scan["faction"]
     scan_ts = int(scan["scan_timestamp"])
 
-    flavor = derive_flavor(client.get("interface"), client.get("season"), client.get("hardcore"))
-    if flavor == "forever":
-        # Forever is served live from the Blizzard API (ahoracle/live.py); only
-        # versions without an API are stored.
-        return {"realm": f"{realm_info['region']}-{realm_info['name']}", "faction": faction,
-                "scan_timestamp": scan_ts, "zone": scan.get("zone"),
-                "skipped": "WoW Forever prices come live from the Blizzard API; no upload needed"}
-    realm = get_or_create_realm(session, realm_info["region"], realm_info["name"], flavor, resolve=False)
+    realm = get_or_create_realm(
+        session, realm_info["region"], realm_info["name"],
+        derive_flavor(client.get("interface"), client.get("season"), client.get("hardcore")),
+        resolve=False,
+    )
     # Connected realms share one AH: file the scan under the cluster's market realm.
     realm = link_connected(session, realm, realm_info.get("connected"))
     summary = {"realm": f"{realm.region}-{realm.name}", "faction": faction,

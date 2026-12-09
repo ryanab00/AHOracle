@@ -150,41 +150,6 @@ The web UI is built like a market terminal:
   on the site.
 - **Passive collection.** Browsing the AH saves the prices you see between full scans.
 
-### WoW Forever: live from the Blizzard API
-
-Forever needs no scanning and nothing is stored for it. Blizzard publishes every Forever auction
-house through its Game Data API (refreshed about hourly), so the API server fetches a market
-when someone views it, keeps it in memory, and checks for a newer snapshot every 5 minutes
-(`backend/ahoracle/live.py`). Each market is an in-memory SQLite database with the same tables
-as the stored one, so every page, the crafting maths and the analyst work unchanged. Only
-Classic Era (Whitemane, Doomhowl...), which has no API, is stored in Postgres.
-
-- **Markets:** Forever has no realms. Each region runs one megaserver per ruleset, and each
-  has its own Alliance, Horde and Blackwater (shown as Neutral) auction house. The realm picker
-  lists them as e.g. "US · Forever PvP". The API lists all 15 houses under every ruleset, so the
-  house-to-ruleset map in `live.HOUSES` comes from the community: 110/113/116 PvP,
-  111/114/117 Normal, 112/115/118 Hardcore (empty until it opens), 119-121 RP, 123-125 RP-PvP.
-- **What you get:** live order books, prices, supply, crafting costs, arbitrage, and sales
-  counted between snapshots by auction ID. There's no long-term history, since Blizzard only
-  serves the current snapshot.
-- **Cost:** a busy market is about 1.8M listings and loads in about 5 s on first view. Responses
-  carry `s-maxage=300`, so the CDN answers repeat requests.
-- **Item names:** a daily GitHub Action (`.github/workflows/forever.yml`) looks up names for
-  Forever items that `dim_items` doesn't know yet. That's the only Forever-related thing written
-  to the database.
-- **Addon scans from Forever** are accepted but not stored.
-
-To turn it on:
-
-1. Create a client at [develop.battle.net](https://develop.battle.net/access/clients). The
-   same client can handle Battle.net sign-in.
-2. Set `BLIZZARD_CLIENT_ID` and `BLIZZARD_CLIENT_SECRET` on the Vercel API project. Without
-   them, Forever markets just don't appear.
-3. For item names, add repo secrets `BLIZZARD_CLIENT_ID`, `BLIZZARD_CLIENT_SECRET` and
-   `AHORACLE_DB_URL`.
-
-`python cli.py forever --region us` lists the rulesets and houses as the API reports them.
-
 ## 📤 Contributing data
 
 - **Website:** the [Upload page](https://ahoracle.vercel.app/upload) takes a SavedVariables file
