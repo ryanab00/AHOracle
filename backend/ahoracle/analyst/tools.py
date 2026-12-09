@@ -119,7 +119,7 @@ def build_tools(ctx: ToolContext) -> list:
     @beta_tool
     def get_price_history(item_id: int, faction: str = "", days: int = 30) -> str:
         """Daily price history for one item: ask, market value, supply, and units
-        sold or vanished each day. Call this for trends, "is now a good time to
+        sold or gone (sold or expired) each day. Call this for trends, "is now a good time to
         buy/sell", or when the user asks how a price has moved.
 
         Args:
@@ -141,10 +141,12 @@ def build_tools(ctx: ToolContext) -> list:
             return {"faction": f, "item": market.item_names(s, [item_id])[int(item_id)],
                     "points": [{"date": date(r.day), "ask": r.min_buyout, "market": r.market_value,
                                 "supply": r.supply or None, "sold": r.sold_units or 0,
-                                "unknown_vanished": r.unknown_units or 0,
+                                "gone": (r.sold_units or 0) + (r.unknown_units or 0),
                                 "source": r.source or "scan"} for r in rows],
-                    "note": "ask/market in copper per unit. source 'scan' days have supply and "
-                            "sales; other sources only record the lowest price seen."}
+                    "note": "ask/market in copper per unit. sold = proven sales (needs scans a few "
+                            "hours apart); gone = units that left the AH, sold or expired. With one "
+                            "scan a day sold is usually 0, so judge demand by gone, not sold. Source "
+                            "'scan' days have supply; other sources only record the lowest price seen."}
         return traced("get_price_history", {"item_id": item_id, "faction": faction, "days": days}, run)
 
     @beta_tool

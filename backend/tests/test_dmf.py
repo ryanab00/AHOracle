@@ -3,7 +3,7 @@ import calendar
 from datetime import date
 
 from ahoracle import dmf, pipeline
-from ahoracle.models import MarketDaily
+from ahoracle.models import MarketDaily, ScanLog
 from ahoracle.realms import get_or_create_realm
 
 DAY = 86400
@@ -31,12 +31,12 @@ def test_phase_and_status():
     assert st["next"]["opens"] == ts(2027, 1, 4) and st["next"]["location"] == "Elwynn Forest"
 
 
-def _bar(session, realm, item, day, ask, sold=0):
+def _bar(session, realm, item, day, ask, gone=0):
     pipeline.bulk_upsert(session, MarketDaily, [{
         "day": day, "realm_id": realm.realm_id, "faction": "Horde", "item_id": item, "source": "scan",
         "open_price": ask, "high_price": ask, "low_price": ask, "close_price": ask, "market_value": ask,
         "min_buyout": ask, "median_price": ask, "supply": 20, "listings": 5, "scan_count": 1,
-        "sold_units": sold, "sold_value": sold * ask, "unknown_units": 0,
+        "sold_units": 0, "sold_value": 0, "unknown_units": gone,   # daily scans: nothing provably sold
     }], ["day", "realm_id", "faction", "item_id"])
 
 
@@ -46,8 +46,13 @@ def test_effect_measures_faire_premium_per_cycle(session):
     start, end = ts(2026, 9, 1), ts(2026, 11, 30)
     faire_days = {d for w in dmf.weeks(start, end) for d in range(w["opens"], w["closes"], DAY)}
     for day in range(start, end + DAY, DAY):
+        if day == start + 20 * DAY:      # a skipped day: the next scan covers 48h
+            continue
         on = day in faire_days
-        _bar(session, realm, 5134, day, 150 if on else 100, sold=30 if on else 10)   # Small Furry Paw
+        skipped = day == start + 21 * DAY
+        session.add(ScanLog(realm_id=realm.realm_id, faction="Horde", scan_timestamp=day + 20 * 3600,
+                            listing_count=1, ingested_at=day))
+        _bar(session, realm, 5134, day, 150 if on else 100, gone=(60 if skipped else 30) if on else (20 if skipped else 10))
         _bar(session, realm, 2589, day, 400)                                         # Linen: flat
     r = dmf.effect(session, realm.realm_id, "Horde", days=120)
     paw = next(x for x in r["turn_ins"] if x["item_id"] == 5134)

@@ -55,7 +55,8 @@ function tone(n) { return n > 2 ? 'var(--up)' : n < -2 ? 'var(--down)' : 'var(--
         <p class="max-w-2xl text-xs" style="color: var(--ink-2)">
           How prices move in Faire weeks. For each past Faire, an item's average ask during the open week is compared
           with the two weeks before setup and the two weeks after it closes; the figure shown is the median across
-          Faires, so one odd week can't dominate. Fewer Faires means weaker evidence.
+          Faires, so one odd week can't dominate. Units gone/day compares how fast stock leaves the AH; one scan a
+          day is enough for both. Fewer Faires means weaker evidence.
         </p>
       </div>
       <label class="flex items-center gap-2 text-xs" style="color: var(--ink-2)">History
@@ -85,7 +86,7 @@ function tone(n) { return n > 2 ? 'var(--up)' : n < -2 ? 'var(--down)' : 'var(--
       <h3 class="px-1 pb-1 text-sm font-semibold">{{ t.title }}</h3>
       <table class="term-table">
         <thead><tr><th>Item</th><th class="r">Normal weeks</th><th class="r">Faire week</th><th class="r">Premium</th>
-          <th class="r">Daily sales</th><th class="r">Faires</th></tr></thead>
+          <th class="r" title="Units leaving the AH per day (sold or expired), Faire week vs. normal weeks">Units gone/day</th><th class="r">Faires</th></tr></thead>
         <tbody>
           <tr v-for="r in t.rows" :key="r.item_id">
             <td><NuxtLink :to="`/item/${r.item_id}`" class="hover:underline">{{ r.item_name }}</NuxtLink></td>

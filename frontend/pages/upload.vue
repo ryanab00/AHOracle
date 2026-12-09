@@ -125,7 +125,9 @@ function summary(r) {
   if (r.status !== 'accepted') return r.reason || r.status
   if (r.kind === 'recipes') return `${r.recipes} recipes (${r.new} new) for ${r.flavor}`
   if (r.observations !== undefined || r.written !== undefined) return `${r.written} daily prices from ${r.source}`
-  return `${r.listings} listings · ${r.sold} sold · ${r.relisted} relisted`
+  // With one scan a day most vanished auctions can't be told apart from expiries, so
+  // count them as gone; "sold" only covers ones that vanished too fast to expire.
+  return `${r.listings} listings · ${r.vanished ?? 0} gone since last scan (${r.sold} proven sold)`
 }
 
 const statusColor = { accepted: 'var(--up)', skipped: 'var(--ink-2)', rejected: 'var(--down)' }

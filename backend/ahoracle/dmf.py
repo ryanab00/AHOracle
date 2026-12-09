@@ -95,7 +95,7 @@ def effect(session: Session, realm_id: int, faction: str, days: int = 180,
     Per Faire: faire = the 7 open days; base = 14 days before the setup
     weekend + 14 days after it closes. premium = mean(faire ask) / mean(base
     ask) - 1. An item's figure is the median over the Faires it has data for.
-    Sales use scan-detected sold units per scanned day, so they need full scans.
+    Sales are units gone per day (see _turnover_series), so one full scan a day is enough.
     """
     newest = market.newest_day(session, realm_id, faction)
     out = {"faction": faction, "as_of": newest, "status": status(), "faires": [],
@@ -104,7 +104,7 @@ def effect(session: Session, realm_id: int, faction: str, days: int = 180,
         return out
     start = newest - days * DAY
     series = market._series(session, realm_id, faction, start - 17 * DAY, item_ids)
-    sold = _sold_series(session, realm_id, faction, start - 17 * DAY, item_ids)
+    sold = _turnover_series(session, realm_id, faction, start - 17 * DAY, item_ids)
     faires = [w for w in weeks(start, newest) if w["opens"] <= newest]
     out["faires"] = faires
 
@@ -144,16 +144,31 @@ def effect(session: Session, realm_id: int, faction: str, days: int = 180,
     return out
 
 
-def _sold_series(session, realm_id, faction, since, item_ids) -> dict[int, dict[int, int]]:
-    """{item: {day: sold units}} on days built from full scans."""
+def _turnover_series(session, realm_id, faction, since, item_ids) -> dict[int, dict[int, float]]:
+    """{item: {day: units gone per 24h}} from full scans.
+
+    "Gone" is sold + vanished-unknown: with one scan a day nothing can be
+    proven sold (any auction could have expired in 24h), but expiries are
+    steady week to week, so a jump in units gone during the Faire is demand.
+    Each day's count is divided by the hours its scans cover since the
+    previous scan, so skipped days and extra scans don't skew the rate.
+    """
     from sqlalchemy import select
-    from .models import MarketDaily
-    stmt = (select(MarketDaily.item_id, MarketDaily.day, MarketDaily.sold_units)
+    from .models import MarketDaily, ScanLog
+    scans = sorted(session.scalars(
+        select(ScanLog.scan_timestamp).where(ScanLog.realm_id == realm_id, ScanLog.faction == faction,
+                                             ScanLog.scan_timestamp >= since - 30 * DAY)))
+    covered: dict[int, int] = {}
+    for prev, ts in zip(scans, scans[1:]):
+        day = ts // DAY * DAY
+        covered[day] = covered.get(day, 0) + (ts - prev)
+    stmt = (select(MarketDaily.item_id, MarketDaily.day, MarketDaily.sold_units, MarketDaily.unknown_units)
             .where(MarketDaily.realm_id == realm_id, MarketDaily.faction == faction,
                    MarketDaily.day >= since, MarketDaily.source == "scan"))
     if item_ids is not None:
         stmt = stmt.where(MarketDaily.item_id.in_(list(item_ids)))
-    out: dict[int, dict[int, int]] = {}
-    for i, d, n in session.execute(stmt):
-        out.setdefault(i, {})[d] = n or 0
+    out: dict[int, dict[int, float]] = {}
+    for i, d, sold, unknown in session.execute(stmt):
+        if covered.get(d):
+            out.setdefault(i, {})[d] = ((sold or 0) + (unknown or 0)) * DAY / covered[d]
     return out
