@@ -2,6 +2,7 @@
 import { onMounted, reactive, ref, watch } from 'vue'
 import { useFactionStore } from '~/stores/faction'
 import { money } from '~/utils/format'
+import TsmCopy from '~/components/TsmCopy.vue'
 
 const faction = useFactionStore()
 const opts = reactive({ profession: 'Alchemy', start: 1, target: 300, resale: false, recipe_items: false })
@@ -98,7 +99,10 @@ const pct = (s) => `${((s - opts.start) / Math.max(1, opts.target - opts.start))
       </section>
 
       <section class="panel overflow-x-auto p-2">
-        <h3 class="panel-title px-1 pb-1">Shopping list</h3>
+        <div class="flex items-center justify-between px-1 pb-1">
+          <h3 class="panel-title">Shopping list</h3>
+          <TsmCopy :items="data.shopping.filter((i) => i.source === 'AH').map((i) => i.item_id)" label="Copy AH items for TSM" />
+        </div>
         <table class="term-table">
           <thead><tr><th>Reagent</th><th class="r">Qty</th><th>Source</th><th class="r">Cost</th></tr></thead>
           <tbody>

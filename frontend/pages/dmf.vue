@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useFactionStore } from '~/stores/faction'
 import { dayLabel, money } from '~/utils/format'
+import TsmCopy from '~/components/TsmCopy.vue'
 
 const faction = useFactionStore()
 const days = ref(180)
@@ -83,7 +84,10 @@ function tone(n) { return n > 2 ? 'var(--up)' : n < -2 ? 'var(--down)' : 'var(--
     </div>
 
     <div v-for="t in tables" :key="t.key" class="panel overflow-x-auto p-2" :style="{ opacity: loading ? 0.5 : 1 }">
-      <h3 class="px-1 pb-1 text-sm font-semibold">{{ t.title }}</h3>
+      <div class="flex items-center justify-between px-1 pb-1">
+        <h3 class="text-sm font-semibold">{{ t.title }}</h3>
+        <TsmCopy :items="t.rows.map((r) => r.item_id)" />
+      </div>
       <table class="term-table">
         <thead><tr><th>Item</th><th class="r">Normal weeks</th><th class="r">Faire week</th><th class="r">Premium</th>
           <th class="r" title="Units leaving the AH per day (sold or expired), Faire week vs. normal weeks">Units gone/day</th><th class="r">Faires</th></tr></thead>

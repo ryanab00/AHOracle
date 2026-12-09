@@ -2,6 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useFactionStore } from '~/stores/faction'
 import { money } from '~/utils/format'
+import TsmCopy from '~/components/TsmCopy.vue'
 
 const faction = useFactionStore()
 const PER_PAGE = 50
@@ -163,7 +164,8 @@ const inputStyle = 'background: #000; border: 1px solid var(--hairline); color: 
         </div>
 
         <div class="flex items-center justify-between text-xs" style="color: var(--ink-2)">
-          <span class="num">{{ data.total.toLocaleString() }} items</span>
+          <span class="flex items-center gap-2"><span class="num">{{ data.total.toLocaleString() }} items</span>
+            <TsmCopy :items="data.items.map((r) => r.item_id)" label="Copy this page for TSM" /></span>
           <div class="flex items-center gap-2">
             <button class="rounded px-2 py-1 disabled:opacity-40" style="border: 1px solid var(--hairline)" :disabled="page <= 1" @click="page--">Prev</button>
             <span class="num">Page {{ page }} / {{ pages }}</span>

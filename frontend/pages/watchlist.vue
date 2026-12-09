@@ -5,6 +5,7 @@ import { useWatchlistStore } from '~/stores/watchlist'
 import { ago, money } from '~/utils/format'
 import Change from '~/components/Change.vue'
 import Sparkline from '~/components/Sparkline.vue'
+import TsmCopy from '~/components/TsmCopy.vue'
 
 const faction = useFactionStore()
 const wl = useWatchlistStore()
@@ -66,6 +67,7 @@ watch([() => faction.current, () => wl.active, () => wl.items.join(',')], load)
                  class="w-28 rounded px-2 py-1 text-xs" style="background: #000; border: 1px solid var(--hairline)" />
           <button class="rounded px-2 py-1 text-xs" style="border: 1px solid var(--hairline)">Create</button>
         </form>
+        <TsmCopy :items="wl.items" />
       </div>
     </div>
 

@@ -1,6 +1,7 @@
 <script setup>
 import { onMounted, ref, watch } from 'vue'
 import { money } from '~/utils/format'
+import TsmCopy from '~/components/TsmCopy.vue'
 
 const direction = ref('horde_to_ally')
 const minListings = ref(3)
@@ -38,6 +39,7 @@ watch([direction, minListings], load)
         </p>
       </div>
       <div class="flex items-center gap-3 text-xs" style="color: var(--ink-2)">
+        <TsmCopy :items="data.items.map((r) => r.item_id)" label="Copy buy list for TSM" />
         <div class="flex gap-1" role="group" aria-label="Direction">
           <button v-for="d in [['horde_to_ally', 'Horde → Alliance'], ['ally_to_horde', 'Alliance → Horde']]" :key="d[0]"
                   class="rounded px-2 py-1" :aria-pressed="direction === d[0]"

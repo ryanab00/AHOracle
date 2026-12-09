@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useFactionStore } from '~/stores/faction'
 import RecipeTable from '~/components/RecipeTable.vue'
+import TsmCopy from '~/components/TsmCopy.vue'
 
 const faction = useFactionStore()
 const rows = ref([])
@@ -69,6 +70,7 @@ watch([scope, role, type], load)
           <input v-model="maxLevel" type="number" min="1" max="60" placeholder="60" class="num w-14 rounded px-2 py-1"
                  style="background: #000; border: 1px solid var(--hairline); color: var(--ink)" />
         </label>
+      <TsmCopy :items="rows.map((r) => r.output_item_id)" />
       <label class="flex items-center gap-2">
         Crafts
         <input v-model.number="crafts" type="number" min="1" max="1000" class="num w-20 rounded px-2 py-1"
