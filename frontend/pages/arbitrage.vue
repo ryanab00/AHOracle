@@ -66,8 +66,7 @@ watch([direction, minListings], load)
             <td class="r num" style="color: var(--up)">+{{ money(r.total_profit) }}</td>
             <td class="r num">{{ r.roi }}%</td>
             <td class="r num">{{ r.dst_listings }}</td>
-            <td class="text-xs" :title="r.risk.map((x) => x.text).join('
-')"
+            <td class="text-xs" :title="r.risk.map((x) => x.text).join(' · ')"
                 :style="{ color: r.risk.some((x) => x.code === 'control' || x.code === 'spike') ? 'var(--down)' : 'var(--ink-2)' }">
               {{ r.risk.length ? '⚠ ' + r.risk.map((x) => x.code === 'control' ? 'one seller' : x.code).join(', ') : '' }}
             </td>
