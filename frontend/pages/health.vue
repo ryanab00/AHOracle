@@ -68,7 +68,7 @@ function cell(f, d) {
     <div v-if="data" class="grid grid-cols-1 gap-3 md:grid-cols-3" :style="{ opacity: loading ? 0.5 : 1 }">
       <section v-for="f in data.factions" :key="f.faction" class="panel p-3 space-y-2">
         <div class="flex items-baseline justify-between">
-          <h3 class="font-semibold">{{ f.faction === 'Neutral' ? 'Neutral (Booty Bay / Gadgetzan / Everlook)' : f.faction }}</h3>
+          <h3 class="font-semibold" :title="f.faction === 'Neutral' ? 'Booty Bay, Gadgetzan and Everlook' : ''">{{ f.faction }}</h3>
           <span class="rounded px-1.5 text-xs font-bold" :style="{ border: `1px solid ${STATUS[f.status].color}`, color: STATUS[f.status].color }"
                 :title="STATUS[f.status].note">{{ STATUS[f.status].label }}</span>
         </div>

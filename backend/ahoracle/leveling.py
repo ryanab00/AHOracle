@@ -47,6 +47,9 @@ def plan(session: Session, realm_id: int, faction: str, flavor: str, profession:
             and (recipe_items or not r.get("recipe_item_id"))]
     names = market.item_names(session, {r["output_item_id"] for r in pool} | {i for r in pool for i in r["reagents"]}
                               | {r["recipe_item_id"] for r in pool if r.get("recipe_item_id")})
+    for r in pool:   # recipe names beat "Item #123" for outputs never seen on the AH
+        if names.get(r["output_item_id"], "").startswith("Item #"):
+            names[r["output_item_id"]] = r["name"]
 
     # Per-craft cost of each recipe at a modest quantity, net of resale if asked.
     unit: dict[int, float] = {}
