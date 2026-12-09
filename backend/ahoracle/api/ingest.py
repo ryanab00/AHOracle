@@ -56,6 +56,15 @@ class ListingIn(BaseModel):
     time_left: int = Field(default=0, ge=0, le=4)
 
 
+class ItemInfoIn(BaseModel):
+    item_id: int = Field(ge=1, le=10_000_000)
+    quality: str | None = Field(default=None, max_length=20)
+    required_level: int | None = Field(default=None, ge=0, le=100)
+    item_class: str | None = Field(default=None, max_length=40)
+    item_subclass: str | None = Field(default=None, max_length=40)
+    equip_slot: str | None = Field(default=None, max_length=32)
+
+
 class RealmIn(BaseModel):
     region: str = Field(min_length=1, max_length=4)
     name: str = Field(min_length=1, max_length=64)
@@ -77,6 +86,7 @@ class ScanIn(BaseModel):
     zone: str | None = Field(default=None, max_length=80)
     scan_timestamp: int
     listings: list[ListingIn] = Field(max_length=200_000)
+    items: list[ItemInfoIn] = Field(default=[], max_length=100_000)
 
 
 class PriceObservationIn(BaseModel):

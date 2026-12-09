@@ -28,10 +28,20 @@ async function load() {
 }
 
 const f = computed(() => factionStore.current)
-const pricePoints = computed(() => itemStore.history
+// Chart range. Data is daily (one scan a day is enough), so the shortest range is a week.
+const RANGES = [['7d', 7], ['1m', 30], ['3m', 91], ['1y', 365], ['All', null]]
+const range = ref('3m')
+const inRange = computed(() => {
+  const days = Object.fromEntries(RANGES)[range.value]
+  const hist = itemStore.history
+  if (!days || !hist.length) return hist
+  const newest = Math.max(...hist.map((h) => h.time))
+  return hist.filter((h) => h.time > newest - days * 86400000)
+})
+const pricePoints = computed(() => inRange.value
   .filter((h) => h[`${f.value}Price`] != null)
   .map((h) => [h.time / 1000, h[`${f.value}Price`]]))
-const volumePoints = computed(() => itemStore.history
+const volumePoints = computed(() => inRange.value
   .filter((h) => h[`${f.value}Price`] != null || h[`${f.value}Volume`])
   .map((h) => [h.time / 1000, h[`${f.value}Volume`] || 0]))
 // Both charts share one time range so their days line up vertically.
@@ -74,9 +84,16 @@ watch(() => factionStore.current, load)
 
       <!-- Price and volume: two aligned charts, one axis each -->
       <section class="panel p-4">
-        <div class="flex items-baseline justify-between">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="panel-title">Price · market value (or lowest buyout)</h3>
-          <span v-if="otherSources" class="text-xs" style="color: var(--ink-2)">Some days come from aux / Auctionator data</span>
+          <div class="flex items-center gap-3">
+            <span v-if="otherSources" class="text-xs" style="color: var(--ink-2)">Some days come from aux / Auctionator data</span>
+            <div class="flex gap-1" role="group" aria-label="Chart range">
+              <button v-for="[key] in RANGES" :key="key" class="num rounded px-2 py-0.5 text-xs" :aria-pressed="range === key"
+                      :style="{ background: range === key ? 'var(--panel-2)' : 'transparent', border: '1px solid var(--hairline)', color: range === key ? 'var(--ink)' : 'var(--ink-2)' }"
+                      @click="range = key">{{ key }}</button>
+            </div>
+          </div>
         </div>
         <LineChart class="mt-2" :points="pricePoints" label="Price" :format="money" :height="230" :x-min="xRange.min" :x-max="xRange.max" />
         <h3 class="panel-title mt-4">Units gone · sold or expired</h3>

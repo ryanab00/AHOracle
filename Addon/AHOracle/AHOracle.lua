@@ -196,6 +196,7 @@ local scan = {
     pendingPage   = -1,
     totalPages    = 1,
     listings      = {},
+    items         = {},     -- item_id -> {q, lvl, cls, sub, slot}: what the website filters on
     seen          = {},
     startTime     = 0,
     lastSentAt    = 0,
@@ -210,8 +211,21 @@ local scan = {
 }
 A.scan = scan
 
+-- Item info for the website's AH filters, recorded once per item per scan.
+-- GetItemInfoInstant needs no item cache, so it never stalls a scan.
+local function NoteItem(itemID, quality, level)
+    if not scan.items or scan.items[itemID] then return end
+    local info = { q = quality, lvl = level }
+    if GetItemInfoInstant then
+        local _, itemType, itemSubType, equipLoc = GetItemInfoInstant(itemID)
+        info.cls, info.sub = itemType, itemSubType
+        if equipLoc and equipLoc ~= "" then info.slot = equipLoc end
+    end
+    scan.items[itemID] = info
+end
+
 local function ReadListing(i)
-    local name, _, count, _, _, _, _, _, _, buyoutPrice, _, _, _, owner = GetAuctionItemInfo("list", i)
+    local name, _, count, quality, _, level, _, _, _, buyoutPrice, _, _, _, owner = GetAuctionItemInfo("list", i)
     
     if not name or not buyoutPrice or buyoutPrice <= 0 or not count or count <= 0 then
         return nil
@@ -221,6 +235,7 @@ local function ReadListing(i)
     if not link then return nil end
     local itemID = tonumber(link:match("item:(%d+)"))
     if not itemID then return nil end
+    NoteItem(itemID, quality, level)
 
     -- Raw time-left bucket: 1 = <30m, 2 = 30m-2h, 3 = 2h-12h, 4 = >12h.
     -- Stored as-is; the server turns it into hour bounds.
@@ -261,6 +276,7 @@ function A:StartFullScan_Old()
     scan.pendingPage   = -1
     scan.totalPages    = 1
     scan.listings      = {}
+    scan.items         = {}
     scan.seen          = {}
     scan.startTime     = time()
     scan.lastSentAt    = GetTime()
@@ -353,6 +369,7 @@ function A:StartFullScan()
     scan.pendingPage   = -1
     scan.totalPages    = 1
     scan.listings      = {}
+    scan.items         = {}
     scan.seen          = {}
     scan.startTime     = time()
     scan.lastSentAt    = GetTime()
@@ -476,6 +493,7 @@ function A:StartFastScan()
     scan.faction       = tostring(faction)
     scan.zone          = tostring(self:CurrentZone())
     scan.listings      = {}
+    scan.items         = {}
     scan.seen          = {}
     scan.retry         = {}
     scan.retried       = false
@@ -725,6 +743,7 @@ function A:_FinishScan()
         addon_version  = self.version,
         zone           = tostring(scan.zone),
         listings       = scan.listings,
+        items          = scan.items,
     }
     -- A full scan supersedes this realm+faction's fragments.
     self.db.fragments[self:ScanKey(faction)] = nil

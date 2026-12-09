@@ -61,6 +61,31 @@ def clean_recipe(r) -> dict | None:
     }
 
 
+QUALITIES = ("Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary", "Artifact")
+
+
+def clean_items(items) -> list[dict]:
+    """The scan's per-item info table -> [{item_id, quality, required_level, ...}]."""
+    out = []
+    for k, v in (items.items() if isinstance(items, dict) else enumerate(items or [], 1)):
+        if not isinstance(v, dict):
+            continue
+        try:
+            item_id = int(k)
+        except (TypeError, ValueError):
+            continue
+        q, lvl = v.get("q"), v.get("lvl")
+        out.append({
+            "item_id": item_id,
+            "quality": QUALITIES[q] if isinstance(q, int) and 0 <= q < len(QUALITIES) else None,
+            "required_level": lvl if isinstance(lvl, int) and 0 <= lvl <= 100 else None,
+            "item_class": str(v["cls"])[:40] if v.get("cls") else None,
+            "item_subclass": str(v["sub"])[:40] if v.get("sub") else None,
+            "equip_slot": str(v["slot"])[:32] if v.get("slot") else None,
+        })
+    return [i for i in out if 0 < i["item_id"] <= 10_000_000]
+
+
 def _realm_for(key: str, scan: dict, ctx: Context) -> tuple[str | None, str | None]:
     """(realm, faction) from a v2 "Realm|Faction" key or a v1 "Faction" key."""
     realm, sep, faction = str(key).rpartition("|")
@@ -105,6 +130,7 @@ class AHOracleSource(Source):
                 "zone": scan.get("zone") or None,
                 # v1 files stored a wrongly mapped duration_hours, never time_left.
                 "listings": [c for c in map(clean_listing, scan.get("listings") or []) if c],
+                "items": clean_items(scan.get("items")),
             }
 
         for key, bucket in (db.get("fragments") or {}).items():

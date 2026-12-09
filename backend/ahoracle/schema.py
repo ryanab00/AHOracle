@@ -16,6 +16,10 @@ _ADDED_COLUMNS = [
     ("dim_realms", "market_realm_id", "INTEGER"),
     ("contributors", "auth_provider", "VARCHAR(16)"),
     ("contributors", "external_id", "VARCHAR(64)"),
+    ("dim_items", "item_class", "VARCHAR(40)"),
+    ("dim_items", "item_subclass", "VARCHAR(40)"),
+    ("dim_items", "required_level", "INTEGER"),
+    ("dim_items", "equip_slot", "VARCHAR(32)"),
 ]
 
 

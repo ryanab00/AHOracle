@@ -404,6 +404,16 @@ def _upsert_item_names(session: Session, listings: list[dict]) -> None:
                 ["item_id"])
 
 
+ITEM_INFO = ("quality", "required_level", "item_class", "item_subclass", "equip_slot")
+
+
+def _upsert_item_info(session: Session, items: list[dict]) -> None:
+    """Category/quality/level per item, from the addon (newer scans overwrite)."""
+    rows = [{"item_id": int(i["item_id"]), **{k: i.get(k) for k in ITEM_INFO}}
+            for i in items or [] if any(i.get(k) is not None for k in ITEM_INFO)]
+    bulk_upsert(session, DimItem, rows, ["item_id"])
+
+
 def ingest_scan(session: Session, scan: dict, contributor_id: int | None = None,
                 now: int | None = None) -> dict:
     """Ingest one full scan of one realm+faction AH. Caller commits."""
@@ -460,6 +470,7 @@ def ingest_scan(session: Session, scan: dict, contributor_id: int | None = None,
     ])
 
     _upsert_item_names(session, listings)
+    _upsert_item_info(session, scan.get("items"))
     bars = merge_daily(session, realm.realm_id, faction, scan_ts, item_stats(listings), events)
 
     session.execute(delete(AuctionEventLog).where(

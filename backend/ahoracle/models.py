@@ -52,6 +52,12 @@ class DimItem(Base):
     item_name:      Mapped[str] = mapped_column(String(100), nullable=True)
     max_stack_size: Mapped[int] = mapped_column(Integer, nullable=True)
     quality:        Mapped[str] = mapped_column(String(20), nullable=True)
+    # Recorded by the addon during scans (GetItemInfoInstant / GetAuctionItemInfo);
+    # the AH view filters on them.
+    item_class:     Mapped[str] = mapped_column(String(40), nullable=True)    # "Consumable", "Armor"...
+    item_subclass:  Mapped[str] = mapped_column(String(40), nullable=True)    # "Potion", "Cloth"...
+    required_level: Mapped[int] = mapped_column(Integer, nullable=True)
+    equip_slot:     Mapped[str] = mapped_column(String(32), nullable=True)    # "INVTYPE_HEAD"...
 
 
 # ─── Contributors (crowdsourced ingest) ──────────────────────────────────

@@ -167,54 +167,107 @@ def get_last_scan(realm: DimRealm = Depends(get_realm), db: Session = Depends(ge
     return out
 
 
+AUCTION_SORTS = {"listings", "quantity", "price", "name", "level"}
+
+
 @router.get("/auctions")
 def get_auctions(
     faction: str = "Horde",
     page: int = 1,
-    per_page: int = 200,
+    per_page: int = 100,
     q: str = "",
+    item_class: str = "",
+    item_subclass: str = "",
+    quality: str = "",
+    min_level: int | None = None,
+    max_level: int | None = None,
+    min_price: int | None = None,
+    max_price: int | None = None,
+    sort: str = "listings",
+    order: str = "desc",
     realm: DimRealm = Depends(get_realm),
     db: Session = Depends(get_db),
 ):
-    base = select(
-        LiveAuctionBook.item_id,
-        func.min(LiveAuctionBook.item_name).label("item_name"),
-        func.count().label("num_listings"),
-        func.sum(LiveAuctionBook.stack_size).label("total_quantity"),
-        func.min(LiveAuctionBook.unit_buyout_price).label("min_price"),
-        func.max(LiveAuctionBook.unit_buyout_price).label("max_price"),
-    ).where(LiveAuctionBook.realm_id == realm.realm_id, LiveAuctionBook.faction == faction)
-
-    if q:
-        q_like = f"%{q}%"
-        base = base.where(
-            or_(
-                LiveAuctionBook.item_name.ilike(q_like),
-                cast(LiveAuctionBook.item_id, String).like(q_like),
-            )
+    """The AH view: one row per item on this faction's AH, filtered and sorted
+    like the in-game browser. Category/quality/level come from the addon's item
+    info; items scanned before addon 1.7 have none and only match unfiltered."""
+    book = (
+        select(
+            LiveAuctionBook.item_id.label("item_id"),
+            func.min(LiveAuctionBook.item_name).label("item_name"),
+            func.count().label("num_listings"),
+            func.sum(LiveAuctionBook.stack_size).label("total_quantity"),
+            func.min(LiveAuctionBook.unit_buyout_price).label("min_price"),
+            func.max(LiveAuctionBook.unit_buyout_price).label("max_price"),
         )
+        .where(LiveAuctionBook.realm_id == realm.realm_id, LiveAuctionBook.faction == faction)
+        .group_by(LiveAuctionBook.item_id)
+    ).subquery()
+    name = func.coalesce(DimItem.item_name, book.c.item_name)
+    stmt = (select(book, DimItem.item_name.label("dim_name"), DimItem.quality, DimItem.item_class,
+                   DimItem.item_subclass, DimItem.required_level, DimItem.equip_slot)
+            .join(DimItem, DimItem.item_id == book.c.item_id, isouter=True))
+    if q:
+        like = f"%{q}%"
+        stmt = stmt.where(or_(name.ilike(like), cast(book.c.item_id, String).like(like)))
+    if item_class:
+        stmt = stmt.where(DimItem.item_class == item_class)
+    if item_subclass:
+        stmt = stmt.where(DimItem.item_subclass == item_subclass)
+    if quality:
+        stmt = stmt.where(DimItem.quality.in_(quality.split(",")))
+    if min_level is not None:
+        stmt = stmt.where(DimItem.required_level >= min_level)
+    if max_level is not None:
+        stmt = stmt.where(DimItem.required_level <= max_level)
+    if min_price is not None:
+        stmt = stmt.where(book.c.min_price >= min_price)
+    if max_price is not None:
+        stmt = stmt.where(book.c.min_price <= max_price)
 
-    base = base.group_by(LiveAuctionBook.item_id)
-    total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
-    rows = db.execute(
-        base.order_by(func.count().desc())
-        .limit(per_page)
-        .offset(max(0, page - 1) * per_page)
-    ).all()
+    key = {"listings": book.c.num_listings, "quantity": book.c.total_quantity, "price": book.c.min_price,
+           "name": name, "level": DimItem.required_level}[sort if sort in AUCTION_SORTS else "listings"]
+    direction = key.asc() if order == "asc" else key.desc()
+    per_page = max(1, min(per_page, 200))
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    rows = db.execute(stmt.order_by(direction.nulls_last(), book.c.item_id)
+                      .limit(per_page).offset(max(0, page - 1) * per_page)).all()
 
-    items = []
-    for r in rows:
-        items.append({
-            "item_id": int(r.item_id),
-            "item_name": r.item_name
-                        or market._FALLBACK.get(int(r.item_id), f"Item #{r.item_id}"),
-            "num_listings": int(r.num_listings),
-            "total_quantity": int(r.total_quantity or 0),
-            "min_price": int(r.min_price or 0),
-            "max_price": int(r.max_price or 0),
-        })
+    items = [{
+        "item_id": int(r.item_id),
+        "item_name": r.dim_name or r.item_name or market._FALLBACK.get(int(r.item_id), f"Item #{r.item_id}"),
+        "num_listings": int(r.num_listings),
+        "total_quantity": int(r.total_quantity or 0),
+        "min_price": int(r.min_price or 0),
+        "max_price": int(r.max_price or 0),
+        "quality": r.quality, "item_class": r.item_class, "item_subclass": r.item_subclass,
+        "required_level": r.required_level, "equip_slot": r.equip_slot,
+    } for r in rows]
     return {"page": page, "per_page": per_page, "total": total, "items": items,
             "realm": _realm_json(realm)}
+
+
+@router.get("/auctions/categories")
+def auction_categories(faction: str = "Horde", realm: DimRealm = Depends(get_realm),
+                       db: Session = Depends(get_db)):
+    """Item classes and subclasses on this faction's AH right now, for the filter menus."""
+    on_ah = (select(LiveAuctionBook.item_id)
+             .where(LiveAuctionBook.realm_id == realm.realm_id, LiveAuctionBook.faction == faction)
+             .distinct().subquery())
+    rows = db.execute(
+        select(DimItem.item_class, DimItem.item_subclass, func.count())
+        .join(on_ah, on_ah.c.item_id == DimItem.item_id)
+        .where(DimItem.item_class.is_not(None))
+        .group_by(DimItem.item_class, DimItem.item_subclass)).all()
+    out: dict[str, dict] = {}
+    for cls, sub, n in rows:
+        c = out.setdefault(cls, {"name": cls, "items": 0, "subclasses": []})
+        c["items"] += n
+        if sub:
+            c["subclasses"].append({"name": sub, "items": n})
+    for c in out.values():
+        c["subclasses"].sort(key=lambda x: x["name"])
+    return sorted(out.values(), key=lambda c: c["name"])
 
 
 @router.get("/items/{item_id}/history")
