@@ -109,8 +109,12 @@ def get_arbitrage(
     rows.sort(key=lambda r: r["total_profit"], reverse=True)
     rows = rows[:limit]
     names = market.item_names(db, [r["item_id"] for r in rows])
+    # Risk on the selling side: a destination price one seller controls, or
+    # that just spiked, may not be there when you arrive.
+    risk = market.risk_flags(db, realm.realm_id, dst_f, [r["item_id"] for r in rows])
     for r in rows:
         r["item_name"] = names[r["item_id"]]
+        r["risk"] = risk.get(r["item_id"], [])
     return {"from": src_f, "to": dst_f, "ah_cut": cut, "items": rows}
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -365,6 +369,15 @@ def search(q: str = "", limit: int = 8, db: Session = Depends(get_db)):
 @router.get("/v1/market/overview")
 def market_overview(realm: DimRealm = Depends(get_realm), db: Session = Depends(get_db)):
     return {"realm": _realm_json(realm), "factions": market.overview(db, realm.realm_id)}
+
+
+@router.get("/v1/market/risk")
+def market_risk(items: str = "", faction: str = "Horde",
+                realm: DimRealm = Depends(get_realm), db: Session = Depends(get_db)):
+    """Risk flags for comma-separated item IDs (max 100): supply control, price
+    spikes/dips vs. the 14-day median, thin markets."""
+    ids = [int(x) for x in items.split(",") if x.strip().isdigit()][:100]
+    return {str(k): v for k, v in market.risk_flags(db, realm.realm_id, faction, ids).items()}
 
 
 @router.get("/v1/market/health")

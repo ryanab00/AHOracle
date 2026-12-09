@@ -98,7 +98,9 @@ def build_tools(ctx: ToolContext) -> list:
     def get_quotes(item_ids: list[int], faction: str = "") -> str:
         """Current price snapshot for items: ask (lowest unit buyout on the latest
         day with data), market value, supply, 1-day and 7-day change, and the
-        30-day low/median/high. Call this for "how much is X" and to compare items.
+        30-day low/median/high, and risk flags (one seller controlling supply,
+        a price spike or dip vs. the 14-day median, very few listings). Call
+        this for "how much is X" and to compare items; mention any risk flags.
 
         Args:
             item_ids: Item IDs (from search_items), at most 25.
@@ -107,7 +109,10 @@ def build_tools(ctx: ToolContext) -> list:
         def run():
             f = _faction(faction or ctx.default_faction)
             out = []
-            for q in market.quotes(s, realm_id, f, _ids(item_ids)):
+            ids = _ids(item_ids)
+            risk = market.risk_flags(s, realm_id, f, ids)
+            for q in market.quotes(s, realm_id, f, ids):
+                q["risk"] = [r["text"] for r in risk.get(q["item_id"], [])]
                 spark = [p[1] for p in q.pop("spark", [])]
                 q["range_30d"] = ({"low": gold(min(spark)), "median": gold(statistics.median(spark)),
                                    "high": gold(max(spark)), "days_with_data": len(spark)} if spark else None)

@@ -329,3 +329,58 @@ def health(session: Session, realm_id: int, now: int | None = None, days: int = 
     versions = sorted({s.addon_version for s in scans if s.addon_version})
     return {"as_of": now, "window_days": days, "since": since, "factions": factions,
             "addon_versions": versions, "suggestions": sorted(suggestions, key=lambda s: s["priority"])}
+
+
+# ─── Risk flags ──────────────────────────────────────────────────────────
+
+CONTROL_SHARE = 0.7      # one seller holding this share of units "controls" the supply
+SPIKE, DIP = 1.5, 0.6    # ask vs. its 14-day median
+
+
+def risk_flags(session: Session, realm_id: int, faction: str, item_ids) -> dict[int, list[dict]]:
+    """Warnings per item from the current listings and recent prices.
+
+    control  one seller holds most of the units (they can set the price)
+    spike    the ask is well above its 14-day median (a reset or a shortage)
+    dip      well below it (a deal, or someone dumping)
+    thin     two listings or fewer (one buyout moves the price)
+    """
+    ids = list({int(i) for i in item_ids})
+    if not ids:
+        return {}
+    units: dict[int, dict] = defaultdict(lambda: defaultdict(int))
+    listings: dict[int, int] = defaultdict(int)
+    for item_id, seller, stack in session.execute(
+            select(LiveAuctionBook.item_id, LiveAuctionBook.seller, LiveAuctionBook.stack_size)
+            .where(LiveAuctionBook.realm_id == realm_id, LiveAuctionBook.faction == faction,
+                   LiveAuctionBook.item_id.in_(ids))):
+        units[item_id][seller] += stack
+        listings[item_id] += 1
+    newest = newest_day(session, realm_id, faction)
+    series = _series(session, realm_id, faction, newest - 15 * DAY, ids) if newest else {}
+    out: dict[int, list[dict]] = {}
+    for i in ids:
+        flags = []
+        by_seller = units.get(i) or {}
+        total = sum(by_seller.values())
+        known = {s: n for s, n in by_seller.items() if s}
+        if total and len(by_seller) > 0 and sum(known.values()) >= total / 2:
+            top = max(known.values())
+            if top / total >= CONTROL_SHARE and total > 1:
+                n = len(known)
+                flags.append({"code": "control", "text": (
+                    "One seller has every listing" if n == 1 else
+                    f"One seller holds {round(top / total * 100)}% of the {total} units listed")})
+        pts = series.get(i, [])
+        if len(pts) >= 5 and pts[-1][0] == newest:
+            base = statistics.median(a for _, a, *_ in pts[:-1])
+            ask = pts[-1][1]
+            if base and ask >= base * SPIKE:
+                flags.append({"code": "spike", "text": f"Ask is {round((ask / base - 1) * 100)}% above its 14-day median"})
+            elif base and ask <= base * DIP:
+                flags.append({"code": "dip", "text": f"Ask is {round((1 - ask / base) * 100)}% below its 14-day median"})
+        if 0 < listings.get(i, 0) <= 2:
+            flags.append({"code": "thin", "text": f"Only {listings[i]} listing{'s' if listings[i] > 1 else ''}"})
+        if flags:
+            out[i] = flags
+    return out

@@ -110,3 +110,25 @@ def test_health_reports_freshness_and_suggestions(session):
     assert "Alliance AH was last scanned 20.0 days ago" in texts
     assert all(s["faction"] != "Neutral" for s in h["suggestions"])   # never scanned: optional
     assert h["suggestions"][0]["faction"] == "Alliance"
+
+
+def test_risk_flags(session):
+    from ahoracle.models import LiveAuctionBook
+    realm = _realm(session)
+    for d in range(10):
+        _bar(session, realm, 1, d, 100)
+        _bar(session, realm, 2, d, 100)
+    _bar(session, realm, 1, 10, 200)     # spiked
+    _bar(session, realm, 2, 10, 100)
+    rows = [(1, "Bob", 20), (1, "Bob", 20), (1, "Amy", 5),       # Bob holds 40/45
+            (2, "A", 5), (2, "B", 5), (2, "C", 5)]
+    session.add_all([LiveAuctionBook(realm_id=realm.realm_id, faction="Horde", scan_timestamp=1, item_id=i,
+                                     seller=s, stack_size=n, unit_buyout_price=100, time_left=4) for i, s, n in rows])
+    session.add(LiveAuctionBook(realm_id=realm.realm_id, faction="Horde", scan_timestamp=1, item_id=3,
+                                seller="Solo", stack_size=1, unit_buyout_price=5, time_left=4))
+    session.flush()
+    flags = market.risk_flags(session, realm.realm_id, "Horde", [1, 2, 3])
+    assert {f["code"] for f in flags[1]} == {"control", "spike"}
+    assert "89%" in flags[1][0]["text"] and "100% above" in flags[1][1]["text"]
+    assert 2 not in flags                                   # three sellers, steady price
+    assert [f["code"] for f in flags[3]] == ["thin"]        # one stack of one unit: thin, not "control"

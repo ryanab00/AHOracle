@@ -55,7 +55,7 @@ watch([direction, minListings], load)
     <div class="panel overflow-x-auto p-2" :style="{ opacity: loading ? 0.5 : 1 }">
       <table class="term-table">
         <thead><tr><th>Item</th><th class="r">Buy from</th><th class="r">Sell at</th><th class="r">Units</th>
-          <th class="r">Cost</th><th class="r">Profit</th><th class="r">ROI</th><th class="r">Dest. listings</th></tr></thead>
+          <th class="r">Cost</th><th class="r">Profit</th><th class="r">ROI</th><th class="r">Dest. listings</th><th>Risk</th></tr></thead>
         <tbody>
           <tr v-for="r in data.items" :key="r.item_id">
             <td><NuxtLink :to="`/item/${r.item_id}`" class="hover:underline">{{ r.item_name }}</NuxtLink></td>
@@ -66,8 +66,13 @@ watch([direction, minListings], load)
             <td class="r num" style="color: var(--up)">+{{ money(r.total_profit) }}</td>
             <td class="r num">{{ r.roi }}%</td>
             <td class="r num">{{ r.dst_listings }}</td>
+            <td class="text-xs" :title="r.risk.map((x) => x.text).join('
+')"
+                :style="{ color: r.risk.some((x) => x.code === 'control' || x.code === 'spike') ? 'var(--down)' : 'var(--ink-2)' }">
+              {{ r.risk.length ? '⚠ ' + r.risk.map((x) => x.code === 'control' ? 'one seller' : x.code).join(', ') : '' }}
+            </td>
           </tr>
-          <tr v-if="!loading && !data.items.length"><td colspan="8" style="color: var(--ink-2)">No gaps above the AH cut right now.</td></tr>
+          <tr v-if="!loading && !data.items.length"><td colspan="9" style="color: var(--ink-2)">No gaps above the AH cut right now.</td></tr>
         </tbody>
       </table>
     </div>

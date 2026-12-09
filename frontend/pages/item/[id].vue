@@ -16,6 +16,8 @@ const factionStore = useFactionStore()
 const itemStore = useItemStore()
 const watchlist = useWatchlistStore()
 const quote = ref(null)
+const risk = ref([])
+const RISK_COLOR = { control: 'var(--down)', spike: 'var(--accent)', dip: 'var(--up)', thin: 'var(--ink-2)' }
 
 const itemId = computed(() => Number(route.params.id))
 
@@ -25,6 +27,10 @@ async function load() {
     const res = await fetch(apiUrl('/v1/market/quotes', { faction: factionStore.current, items: itemId.value }))
     quote.value = res.ok ? (await res.json())[0] : null
   } catch { quote.value = null }
+  try {
+    const res = await fetch(apiUrl('/v1/market/risk', { faction: factionStore.current, items: itemId.value }))
+    risk.value = res.ok ? ((await res.json())[itemId.value] || []) : []
+  } catch { risk.value = [] }
 }
 
 const f = computed(() => factionStore.current)
@@ -71,6 +77,11 @@ watch(() => factionStore.current, load)
                 @click="watchlist.toggle(itemId)">
           {{ watchlist.has(itemId) ? '★ Watching' : '☆ Watch' }} <span class="text-xs opacity-70">({{ watchlist.active }})</span>
         </button>
+      </div>
+
+      <div v-if="risk.length" class="flex flex-wrap gap-2" aria-label="Risk flags">
+        <span v-for="r in risk" :key="r.code" class="rounded px-2 py-0.5 text-xs"
+              :style="{ border: `1px solid ${RISK_COLOR[r.code]}`, color: RISK_COLOR[r.code] }">⚠ {{ r.text }}</span>
       </div>
 
       <!-- Quote strip -->
