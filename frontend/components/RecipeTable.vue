@@ -76,7 +76,7 @@ const SOURCE_STYLE = {
               <span v-if="r.missing.length" class="ml-2 text-xs" style="color: var(--down)" :title="`No price for: ${r.missing.join(', ')}`">⚠ unpriced reagent</span>
               <span v-else-if="r.estimated.length" class="ml-2 text-xs" style="color: var(--accent)" :title="`Short supply, estimated: ${r.estimated.join(', ')}`">≈ estimate</span>
             </td>
-            <td v-if="showLevel" class="r num" :title="r.level_estimated ? 'Estimated from the recipe's skill; scans with addon 1.7+ record the real level' : ''">
+            <td v-if="showLevel" class="r num" :title="r.level_estimated ? 'Estimated from the recipe skill; scans with addon 1.7+ record the real level' : ''">
               {{ r.level_estimated ? '~' : '' }}{{ r.required_level }}
             </td>
             <td v-else class="r num">{{ r.skill || '—' }}</td>
