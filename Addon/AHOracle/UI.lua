@@ -1,25 +1,23 @@
 -- UI.lua : the AHOracle window.
 --
 --   Scan      scan the AH you're at, see how fresh each faction's data is
---   Prices    search any item: market value, min buyout, 7-day average, sold
---   Recipes   recipes you've recorded, priced: craft cost vs. selling price
 --   Settings  toggles and data info
+--
+-- Everything else (prices, history, recipes and crafting) lives on the
+-- website; recipes are still recorded in the background (Recipes.lua) and
+-- tooltip prices still show (Prices.lua).
 --
 -- Stock Blizzard templates throughout so it looks like part of the game.
 
 local A = _G.AHOracle
 
 local W, H = 620, 480
-local ROWS, ROW_H = 15, 18
 local FACTIONS = { "Alliance", "Horde", "Neutral" }
-local AH_CUT = { Alliance = 0.05, Horde = 0.05, Neutral = 0.15 }
 
 local frame
 local panels, tabButtons = {}, {}
 local current = "scan"
-local view = { faction = nil, profession = "All" }   -- shared by Prices and Recipes
 
-local function Money(c) return (c and c > 0) and A.FormatMoney(c) or "|cff666666-|r" end
 
 local function Label(parent, template, text)
     local fs = parent:CreateFontString(nil, "OVERLAY", template or "GameFontHighlight")
@@ -44,154 +42,8 @@ local function Check(parent, text, get, set)
     return c
 end
 
-local function ItemInfo(id)
-    local name, link, quality = GetItemInfo(id)
-    if not name then return nil, "item:" .. id, 1 end
-    return name, link, quality or 1
-end
-
-local function ColoredName(id)
-    local name, _, quality = ItemInfo(id)
-    if not name then return "|cff888888Item " .. id .. "|r" end
-    local _, _, _, hex = GetItemQualityColor(quality)
-    return "|c" .. (hex or "ffffffff") .. name .. "|r"
-end
-
 local function AtAuctionHouse()
     return A.atAuctionHouse and true or false
-end
-
-local function ViewFaction()
-    return view.faction or A:PriceFaction() or "Horde"
-end
-
--- Unit price used for costing: market value, else the day's lowest buyout.
-local function UnitPrice(id, faction)
-    local p = A:GetItemPrices(id, faction)
-    if p and p.market > 0 then return p.market end
-    if p and p.min > 0 then return p.min end
-    return nil
-end
-
-local function VendorPrice(id)
-    local v = _G.AHOracleData and _G.AHOracleData.vendor and _G.AHOracleData.vendor[id]
-    return (v and v > 0) and v or nil
-end
-
--- -------------------------------------------------------------------------
--- A paged, sortable list (header row + ROWS rows + pager)
--- -------------------------------------------------------------------------
--- columns = { { label, width, justify, text = fn(item), sort = fn(item) }, ... }
-local function CreateList(parent, columns, opts)
-    local list = { data = {}, page = 1, sortCol = opts.sortCol, sortDir = opts.sortDir or -1 }
-    local top = opts.top or 0
-
-    local x = 4
-    for i, col in ipairs(columns) do
-        local h = CreateFrame("Button", nil, parent)
-        h:SetSize(col.width, 18)
-        h:SetPoint("TOPLEFT", x, top)
-        local fs = Label(h, "GameFontNormalSmall", col.label)
-        fs:SetAllPoints(); fs:SetJustifyH(col.justify or "LEFT")
-        h:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-        if col.sort then
-            h:SetScript("OnClick", function()
-                if list.sortCol == i then list.sortDir = -list.sortDir
-                else list.sortCol, list.sortDir = i, (i == 1 and 1 or -1) end
-                list:Refresh()
-            end)
-        end
-        col.x = x
-        x = x + col.width + 6
-    end
-
-    list.rows = {}
-    for r = 1, ROWS do
-        local row = CreateFrame("Button", nil, parent)
-        row:SetSize(x - 4, ROW_H)
-        row:SetPoint("TOPLEFT", 0, top - 20 - (r - 1) * ROW_H)
-        row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
-        if r % 2 == 0 then
-            local bg = row:CreateTexture(nil, "BACKGROUND")
-            bg:SetAllPoints(); bg:SetColorTexture(1, 1, 1, 0.03)
-        end
-        row.cells = {}
-        for i, col in ipairs(columns) do
-            local fs = Label(row, "GameFontHighlightSmall")
-            fs:SetPoint("LEFT", col.x, 0)
-            fs:SetWidth(col.width); fs:SetJustifyH(col.justify or "LEFT")
-            fs:SetWordWrap(false)
-            row.cells[i] = fs
-        end
-        row:SetScript("OnEnter", function(self) if self.item and opts.onEnter then opts.onEnter(self, self.item) end end)
-        row:SetScript("OnLeave", function() GameTooltip:Hide() end)
-        row:SetScript("OnClick", function(self) if self.item and opts.onClick then opts.onClick(self.item) end end)
-        list.rows[r] = row
-    end
-
-    local pagerY = top - 24 - ROWS * ROW_H
-    list.empty = Label(parent, "GameFontDisableSmall")
-    list.empty:SetPoint("TOPLEFT", 8, top - 26)
-    list.empty:SetWidth(x - 16)
-    list.prev = Button(parent, "<", 28, 20, function() list.page = list.page - 1; list:Refresh() end)
-    list.prev:SetPoint("TOPRIGHT", parent, "TOPRIGHT", -70, pagerY)
-    list.next = Button(parent, ">", 28, 20, function() list.page = list.page + 1; list:Refresh() end)
-    list.next:SetPoint("LEFT", list.prev, "RIGHT", 34, 0)
-    list.pageText = Label(parent, "GameFontHighlightSmall")
-    list.pageText:SetPoint("CENTER", list.prev, "RIGHT", 17, 0)
-    list.count = Label(parent, "GameFontDisableSmall")
-    list.count:SetPoint("TOPLEFT", 8, pagerY - 4)
-
-    function list:SetData(data, emptyText)
-        self.data, self.page, self.emptyText = data, 1, emptyText
-        self:Refresh()
-    end
-
-    function list:Refresh()
-        local col = columns[self.sortCol]
-        if col and col.sort then
-            local key, dir = col.sort, self.sortDir
-            table.sort(self.data, function(a, b)
-                local va, vb = key(a), key(b)
-                if va == vb then return false end
-                if va == nil then return false end
-                if vb == nil then return true end
-                if dir > 0 then return va < vb else return va > vb end
-            end)
-        end
-        local pages = math.max(1, math.ceil(#self.data / ROWS))
-        self.page = math.min(math.max(1, self.page), pages)
-        for r = 1, ROWS do
-            local item = self.data[(self.page - 1) * ROWS + r]
-            local row = self.rows[r]
-            row.item = item
-            if item then
-                for i, c in ipairs(columns) do row.cells[i]:SetText(c.text(item) or "") end
-                row:Show()
-            else
-                row:Hide()
-            end
-        end
-        self.empty:SetText(#self.data == 0 and (self.emptyText or "") or "")
-        self.pageText:SetText(self.page .. "/" .. pages)
-        self.count:SetText(#self.data .. (opts.noun or " rows"))
-        if self.page > 1 then self.prev:Enable() else self.prev:Disable() end
-        if self.page < pages then self.next:Enable() else self.next:Disable() end
-    end
-
-    return list
-end
-
-local function FactionButton(parent, onChange)
-    local b = Button(parent, "", 110, 22, nil)
-    b.Sync = function(self) self:SetText(ViewFaction() .. " AH") end
-    b:SetScript("OnClick", function(self)
-        local f, nextF = ViewFaction(), "Alliance"
-        for i, name in ipairs(FACTIONS) do if name == f then nextF = FACTIONS[i % #FACTIONS + 1] end end
-        view.faction = nextF
-        self:Sync(); onChange()
-    end)
-    return b
 end
 
 -- -------------------------------------------------------------------------
@@ -295,195 +147,6 @@ local function UpdateScan(p)
 end
 
 -- -------------------------------------------------------------------------
--- Prices tab
--- -------------------------------------------------------------------------
--- All priced items for a faction: server data, else this account's last scan.
-local function PriceRows(faction)
-    local rows, source = {}, nil
-    local f = A:FactionData(faction)
-    if f and f.items and next(f.items) then
-        source = "Price data from " .. A.FormatAge(f.last_data or f.last_scan) .. " (everyone's scans)"
-        for id, r in pairs(f.items) do
-            rows[#rows + 1] = { id = id, market = r[1] or 0, min = r[2] or 0, avg7 = r[3] or 0, sold = r[4] or 0 }
-        end
-    else
-        local scan = A:GetScan(faction)
-        if scan then
-            source = "From your scan " .. A.FormatAge(scan.scan_timestamp) .. " (no shared price data yet)"
-            local mins = {}
-            for _, l in ipairs(scan.listings) do
-                local m = mins[l.item_id]
-                if not m or l.unit_buyout_price < m then mins[l.item_id] = l.unit_buyout_price end
-            end
-            for id, m in pairs(mins) do rows[#rows + 1] = { id = id, market = m, min = m, avg7 = 0, sold = 0 } end
-        end
-    end
-    return rows, source
-end
-
-local function BuildPrices(p)
-    local box = CreateFrame("EditBox", nil, p, "InputBoxTemplate")
-    box:SetSize(240, 20); box:SetPoint("TOPLEFT", 14, -4); box:SetAutoFocus(false)
-    box.placeholder = Label(box, "GameFontDisableSmall", "Search, or shift-click an item")
-    box.placeholder:SetPoint("LEFT", 4, 0)
-    box:SetScript("OnTextChanged", function(self)
-        self.placeholder:SetShown(self:GetText() == "")
-        if p.pending then return end
-        p.pending = true
-        C_Timer.After(0.3, function() p.pending = false; p:Load() end)
-    end)
-    box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
-    box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
-    p.box = box
-    -- Shift-clicking an item while the box has focus puts the item in it.
-    if ChatEdit_InsertLink then
-        hooksecurefunc("ChatEdit_InsertLink", function(link)
-            if box:HasFocus() and link then box:SetText(link) end
-        end)
-    end
-
-    p.faction = FactionButton(p, function() p:Load() end)
-    p.faction:SetPoint("LEFT", box, "RIGHT", 12, 0)
-    p.source = Label(p, "GameFontDisableSmall"); p.source:SetPoint("LEFT", p.faction, "RIGHT", 10, 0)
-    p.source:SetWidth(200)
-
-    p.list = CreateList(p, {
-        { label = "Item", width = 230, text = function(i) return ColoredName(i.id) end,
-          sort = function(i) return (ItemInfo(i.id)) or "~" end },
-        { label = "Market", width = 82, justify = "RIGHT", text = function(i) return Money(i.market) end, sort = function(i) return i.market end },
-        { label = "Min buyout", width = 82, justify = "RIGHT", text = function(i) return Money(i.min) end, sort = function(i) return i.min end },
-        { label = "7-day avg", width = 82, justify = "RIGHT", text = function(i) return Money(i.avg7) end, sort = function(i) return i.avg7 end },
-        { label = "Sold 14d", width = 54, justify = "RIGHT", text = function(i) return i.sold > 0 and tostring(i.sold) or "|cff666666-|r" end, sort = function(i) return i.sold end },
-    }, {
-        top = -32, sortCol = 5, noun = " items",
-        onEnter = function(row, i)
-            GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
-            GameTooltip:SetHyperlink("item:" .. i.id)
-            GameTooltip:Show()
-        end,
-        onClick = function(i)
-            local _, link = ItemInfo(i.id)
-            if IsModifiedClick and IsModifiedClick("CHATLINK") and link and ChatEdit_InsertLink then ChatEdit_InsertLink(link) end
-        end,
-    })
-
-    function p:Load()
-        local faction = ViewFaction()
-        self.faction:Sync()
-        local rows, source = PriceRows(faction)
-        self.source:SetText(source or "")
-        local q = strtrim(self.box:GetText() or "")
-        local id = tonumber(q:match("item:(%d+)") or q:match("^(%d+)$") or "")
-        local out
-        if id then
-            out = {}
-            for _, r in ipairs(rows) do if r.id == id then out[1] = r end end
-        elseif q ~= "" then
-            q = string.lower(q)
-            out = {}
-            for _, r in ipairs(rows) do
-                local name = ItemInfo(r.id)
-                if name and string.find(string.lower(name), q, 1, true) then out[#out + 1] = r end
-            end
-        else
-            out = rows
-        end
-        self.list:SetData(out, source and "No items match." or
-            "No price data for this AH yet. Scan it, or let the watcher download realm prices.")
-    end
-end
-
--- -------------------------------------------------------------------------
--- Recipes tab
--- -------------------------------------------------------------------------
-local function PriceRecipe(r, faction)
-    local cost, missing = 0, {}
-    for _, pair in ipairs(r.reagents) do
-        local id, n = pair[1], pair[2]
-        local unit = VendorPrice(id) or UnitPrice(id, faction)
-        if unit then cost = cost + unit * n else missing[#missing + 1] = id end
-    end
-    local units = r.made_min or 1
-    local sell = r.output_item_id and UnitPrice(r.output_item_id, faction)
-    local profit = (sell and #missing == 0) and math.floor(sell * units * (1 - (AH_CUT[faction] or 0.05))) - cost or nil
-    return { recipe = r, cost = cost, missing = missing, units = units, sell = sell, profit = profit }
-end
-
-local function BuildRecipes(p)
-    p.prof = Button(p, "All professions", 150, 22, function()
-        local names = {}
-        for _, r in pairs(A:RecipeBucket().list) do names[r.profession] = true end
-        local list = { "All" }
-        for n in pairs(names) do list[#list + 1] = n end
-        table.sort(list, function(a, b) return a == "All" or (b ~= "All" and a < b) end)
-        local nextP = list[1]
-        for i, n in ipairs(list) do if n == view.profession then nextP = list[i % #list + 1] end end
-        view.profession = nextP
-        p:Load()
-    end)
-    p.prof:SetPoint("TOPLEFT", 8, -4)
-    p.faction = FactionButton(p, function() p:Load() end)
-    p.faction:SetPoint("LEFT", p.prof, "RIGHT", 8, 0)
-    p.note = Label(p, "GameFontDisableSmall"); p.note:SetPoint("LEFT", p.faction, "RIGHT", 10, 0)
-    p.note:SetWidth(270)
-
-    p.list = CreateList(p, {
-        { label = "Recipe", width = 230, text = function(x)
-            local out = x.recipe.output_item_id
-            return (out and ColoredName(out) or ("|cffffd200" .. x.recipe.name .. "|r"))
-                .. (x.units > 1 and (" |cff888888x" .. x.units .. "|r") or "")
-          end, sort = function(x) return x.recipe.name end },
-        { label = "Craft cost", width = 90, justify = "RIGHT", text = function(x)
-            return (#x.missing > 0 and "|cffffcc55~|r" or "") .. Money(x.cost)
-          end, sort = function(x) return x.cost end },
-        { label = "Sells for", width = 90, justify = "RIGHT", text = function(x) return Money(x.sell and x.sell * x.units) end,
-          sort = function(x) return x.sell end },
-        { label = "Profit", width = 100, justify = "RIGHT", text = function(x)
-            if not x.profit then return "|cff666666-|r" end
-            local s = A.FormatMoney(math.abs(x.profit))
-            return x.profit >= 0 and ("|cff55ff55+|r" .. s) or ("|cffff5555-|r" .. s)
-          end, sort = function(x) return x.profit end },
-    }, {
-        top = -32, sortCol = 4, noun = " recipes",
-        onEnter = function(row, x)
-            GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
-            GameTooltip:AddLine(x.recipe.name, 1, 0.82, 0)
-            GameTooltip:AddLine(x.recipe.profession, 0.7, 0.7, 0.7)
-            local faction = ViewFaction()
-            for _, pair in ipairs(x.recipe.reagents) do
-                local id, n = pair[1], pair[2]
-                local vendor, ah = VendorPrice(id), UnitPrice(id, faction)
-                local unit = vendor or ah
-                GameTooltip:AddDoubleLine(string.format("%dx %s", n, ColoredName(id)),
-                    unit and (A.FormatMoney(unit * n) .. (vendor and " |cff888888vendor|r" or "")) or "|cffffcc55no price|r",
-                    1, 1, 1, 1, 1, 1)
-            end
-            local cut = AH_CUT[faction] or 0.05
-            if x.sell then
-                GameTooltip:AddDoubleLine(string.format("Sells for (after %d%% AH cut)", cut * 100),
-                    A.FormatMoney(math.floor(x.sell * x.units * (1 - cut))), 0.7, 0.7, 0.7, 1, 1, 1)
-            end
-            GameTooltip:Show()
-        end,
-    })
-
-    function p:Load()
-        local faction = ViewFaction()
-        self.faction:Sync()
-        self.prof:SetText(view.profession == "All" and "All professions" or view.profession)
-        local rows, total = {}, 0
-        for _, r in pairs(A:RecipeBucket().list) do
-            total = total + 1
-            if view.profession == "All" or r.profession == view.profession then
-                rows[#rows + 1] = PriceRecipe(r, faction)
-            end
-        end
-        self.note:SetText(total > 0 and "Prices: vendor, else market value. ~ = a reagent has no price." or "")
-        self.list:SetData(rows, "No recipes recorded yet. Open a profession window (or Enchanting) and its recipes are saved.")
-    end
-end
-
--- -------------------------------------------------------------------------
 -- Settings tab
 -- -------------------------------------------------------------------------
 StaticPopupDialogs["AHORACLE_CLEAR"] = {
@@ -543,8 +206,6 @@ end
 -- -------------------------------------------------------------------------
 local TABS = {
     { key = "scan", label = "Scan", build = BuildScan, update = UpdateScan },
-    { key = "prices", label = "Prices", build = BuildPrices },
-    { key = "recipes", label = "Recipes", build = BuildRecipes },
     { key = "settings", label = "Settings", build = BuildSettings, update = UpdateSettings },
 }
 
@@ -600,19 +261,6 @@ function A:CreateUI()
         p:Hide()
         panels[t.key] = p
     end
-
-    -- Item names arrive asynchronously; redraw the visible list when they do.
-    local names = CreateFrame("Frame", nil, f)
-    names:RegisterEvent("GET_ITEM_INFO_RECEIVED")
-    names:SetScript("OnEvent", function()
-        if names.pending or not f:IsShown() then return end
-        names.pending = true
-        C_Timer.After(0.5, function()
-            names.pending = false
-            local p = panels[current]
-            if p and p.list then p.list:Refresh() end
-        end)
-    end)
 
     -- Live parts (fast-scan cooldown, data age) refresh once a second while open.
     local elapsed = 0

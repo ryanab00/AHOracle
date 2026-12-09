@@ -124,4 +124,5 @@ def test_connected_realms_share_one_market(session):
     assert find_realm(session, "US", "fairbanks").name == "Whitemane"
     rows = {r.name: r.market_realm_id for r in session.scalars(select(DimRealm))}
     market = find_realm(session, "US", "whitemane").realm_id
-    assert rows == {"Whitemane": None, "Fairbanks": market, "Blaumeux": market}
+    assert rows.pop("Whitemane") is None and set(rows.values()) == {market}
+    assert {"Fairbanks", "Blaumeux"} <= rows.keys()

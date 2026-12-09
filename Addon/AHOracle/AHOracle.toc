@@ -2,7 +2,7 @@
 ## Title: AHOracle
 ## Notes: Open-source auction house data: crowdsourced scans, tooltip prices, scan suggestions
 ## Author: AHOracle contributors
-## Version: 1.6.0
+## Version: 1.7.0
 ## SavedVariables: AHOracleDB
 ## X-Category: Auction
 

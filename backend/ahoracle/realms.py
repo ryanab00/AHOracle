@@ -67,6 +67,23 @@ def market_realm(session: Session, realm: DimRealm) -> DimRealm:
     return realm
 
 
+# Connected-realm clusters the game client doesn't report (GetAutoCompleteRealms
+# comes back empty on Classic Era), keyed by (region, flavor), hub first. The
+# hub names the market. Whitemane's is the US Era PvP cluster from the 2021
+# realm connections.
+KNOWN_CLUSTERS: dict[tuple[str, str], list[list[str]]] = {
+    ("US", "era"): [["Whitemane", "Anathema", "Arcanite Reaper", "Bigglesworth", "Blaumeux",
+                     "Fairbanks", "Kurinnaxx", "Rattlegore", "Smolderweb", "Thunderfury"]],
+}
+
+
+def known_cluster(region: str, flavor: str, name: str) -> list[str] | None:
+    for cluster in KNOWN_CLUSTERS.get((normalize_region(region), flavor), []):
+        if slugify(name) in {slugify(n) for n in cluster}:
+            return cluster
+    return None
+
+
 def link_connected(session: Session, realm: DimRealm, connected: list[str] | None) -> DimRealm:
     """Join `realm` and the realms connected to it into one market; return the market realm.
 
@@ -76,13 +93,17 @@ def link_connected(session: Session, realm: DimRealm, connected: list[str] | Non
     same market.
     """
     names = {str(n).strip() for n in (connected or []) if str(n).strip()} - {realm.name}
+    known = known_cluster(realm.region, realm.flavor, realm.name)
+    if known:
+        names |= {n for n in known if slugify(n) != realm.slug}
     if not names:
         return market_realm(session, realm)
     group = [realm] + [get_or_create_realm(session, realm.region, n, realm.flavor, resolve=False)
                        for n in sorted(names)]
     markets = [market_realm(session, r) for r in group]
     existing = [m for m, r in zip(markets, group) if m.realm_id != r.realm_id]
-    market = min(existing or group, key=lambda r: r.realm_id)
+    hub = next((r for r in group if known and r.slug == slugify(known[0])), None)
+    market = min(existing, key=lambda r: r.realm_id) if existing else hub or min(group, key=lambda r: r.realm_id)
     for r in group:
         r.market_realm_id = None if r.realm_id == market.realm_id else market.realm_id
     session.flush()

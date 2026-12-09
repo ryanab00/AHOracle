@@ -124,7 +124,8 @@ def test_realms_and_factions_are_isolated(session):
     r = pipeline.ingest_scan(session, make_scan(T0 + 60, [(1, "A", 1, 10, 4)], realm="Whitemane"))
     r2 = pipeline.ingest_scan(session, make_scan(T0 + 60, [(1, "A", 1, 10, 4)], faction="Alliance"))
     assert r["vanished"] == 0 and r2["vanished"] == 0
-    assert len(session.scalars(select(DimRealm)).all()) == 2
+    # Two markets (Whitemane brings its connected realms along as members).
+    assert len(session.scalars(select(DimRealm).where(DimRealm.market_realm_id.is_(None))).all()) == 2
 
 
 def test_outliers_are_dropped_once_history_exists(session):
@@ -185,3 +186,20 @@ def test_old_raw_events_are_pruned(session):
     later = T0 + (pipeline.RAW_EVENT_RETENTION_DAYS + 1) * DAY
     pipeline.ingest_scan(session, make_scan(later, [(2, "B", 1, 10, 4)]), now=later)
     assert session.scalars(select(AuctionEventLog)).all() == []
+
+
+def test_whitemane_cluster_scans_file_under_whitemane(session):
+    """Classic Era doesn't report connected realms, so the cluster map does."""
+    r = pipeline.ingest_scan(session, make_scan(T0, [(13463, "A", 20, 100, 4)],
+                                                realm="Thunderfury", interface=11509))
+    assert r["realm"] == "US-Whitemane"
+    r2 = pipeline.ingest_scan(session, make_scan(T0 + 3600, [(13463, "A", 20, 100, 4)],
+                                                 realm="Rattlegore", interface=11509))
+    assert r2["realm"] == "US-Whitemane"
+    from ahoracle.realms import cluster_names, find_realm
+    market = find_realm(session, "US", "thunderfury")
+    assert market.name == "Whitemane" and len(cluster_names(session, market)) == 10
+    # Same name on another flavor (e.g. a Hardcore realm) isn't pulled in.
+    r3 = pipeline.ingest_scan(session, make_scan(T0, [(13463, "A", 20, 100, 4)], realm="Doomhowl",
+                                                 interface=11509, hardcore=True))
+    assert r3["realm"] == "US-Doomhowl"
